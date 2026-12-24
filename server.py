@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
 from pathlib import Path
 from urllib.parse import quote, unquote
@@ -29,6 +30,8 @@ from anki.collection import Collection
 from anki.errors import AnkiException, CustomStudyError, FilteredDeckError, NetworkError, SyncError, SyncErrorKind
 from anki.sound import SoundOrVideoTag
 from flask import Flask, abort, jsonify, make_response, request, send_file, send_from_directory
+
+import denkard
 
 HERE = Path(__file__).parent
 SYNC_URL = os.environ.get("SYNC_URL", "http://anki:8080/").rstrip("/") + "/"
@@ -45,6 +48,16 @@ SYNC_AFTER_ANSWERS = 20
 DAY = 86400
 AMOUNTS = ("today", 3, 7, 14, "all")  # how much of a deck can be kept on a device
 CLOSE_AFTER_IDLE = 600
+# Each person's choices, kept in their collection's own settings so that they sync. Everything extra
+# starts off, and the page looks like Anki. app.css has the colours.
+SETTINGS = "webReviewer"
+CHOICES = {
+    "heatmap": (False, True),
+    "denkard": (False, True),
+    "background": ("", "plain", "sand", "sage", "sky", "lavender", "rose"),
+    "accent": ("", "blue", "teal", "green", "orange", "pink", "purple"),
+    "size": (100, 80, 90, 110, 125, 150),
+}
 SECURE = PUBLIC_URL.startswith("https://")
 COOKIE = "__Host-review" if SECURE else "review"
 
@@ -159,6 +172,7 @@ class Account:
         self.lost = 0
         self.last_nonce = ""
         self.last_try = 0.0
+        self.denkard = denkard.Denkard(self.dir)
 
     def auth(self) -> sync_pb2.SyncAuth:
         return sync_pb2.SyncAuth(hkey=self.hkey, endpoint=SYNC_URL)
@@ -232,6 +246,17 @@ class Account:
             self.col.close()
             self.col = None
 
+    def settings(self) -> dict:
+        found = self.open().get_config(SETTINGS, {})
+        found = found if isinstance(found, dict) else {}
+        same = lambda a, b: a == b and type(a) is type(b)
+        out = {k: next((c for c in options if same(c, found.get(k))), options[0]) for k, options in CHOICES.items()}
+        return {**out, "denkard": out["denkard"] and bool(denkard.URL)}
+
+    def denkard_work(self) -> dict | None:
+        """Reviews to send to Denkard Games, if this person turned it on and connected."""
+        return self.denkard.read(self.col) if self.denkard.connected and self.settings()["denkard"] else None
+
     def replay(self, answers: list[dict]) -> tuple[int, int]:
         """Answers made without a connection, each scheduled as on the day it was made.
 
@@ -300,6 +325,16 @@ class Accounts:
             return list(self.by_user.values())
 
 
+background = ThreadPoolExecutor(2, "denkard")
+
+
+def send_later(account: Account) -> None:
+    """Sends new reviews to Denkard Games without holding anything up."""
+    work = account.denkard_work()
+    if work:
+        background.submit(account.denkard.send, work)
+
+
 def housekeeping(accounts: Accounts) -> None:
     while True:
         time.sleep(3)
@@ -313,6 +348,7 @@ def housekeeping(accounts: Accounts) -> None:
                         continue
                     account.last_try = time.time()
                     account.sync()
+                    send_later(account)
                 if account.col and idle > CLOSE_AFTER_IDLE and not account.unsynced:
                     account.close()
             except Problem as err:
@@ -592,7 +628,7 @@ limit = LoginLimit()
 login_backend = RustBackend(server=False)
 
 PAGE_CSP = (
-    f"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; manifest-src 'self'; worker-src 'self';"
+    f"default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; connect-src 'self'; manifest-src 'self'; worker-src 'self';"
     f" frame-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'"
 )
 # Cards can hold anyone's code. The sandbox gives them an origin of their own, so they
@@ -697,6 +733,10 @@ def logout():
                 account.open()
                 if account.unsynced:
                     account.sync()  # raises if it fails, which keeps the reviews and the login
+            if account.denkard.connected:
+                account.open()
+                account.denkard.send(account.denkard_work())
+                account.denkard.disconnect()
             account.delete_copy()
         sessions.drop("token", row[3])
     res = make_response(jsonify(ok=True))
@@ -723,7 +763,8 @@ def deck_list(account: Account, row) -> dict:
     walk(col.sched.deck_due_tree())
     lost, account.lost = account.lost, 0
     return {"user": account.user, "decks": rows, "unsynced": account.unsynced, "lost": lost, "today": plain(col.studied_today()),
-            "problem": account.sync_error, "media": row[2], "source": SOURCE_URL}
+            "problem": account.sync_error, "media": row[2], "source": SOURCE_URL,
+            "settings": account.settings(), "denkard": bool(denkard.URL)}
 
 
 @app.post("/api/decks")
@@ -954,6 +995,63 @@ def stats():
         return {"cutoff": cutoff * 1000, "done": done, "due": due, "time": now_ms()}
 
     return with_account(run)
+
+
+@app.post("/api/settings")
+def save_settings():
+    data = body()
+    wanted = data.get("settings")
+    if not isinstance(wanted, dict) or not wanted or not all(k in CHOICES and any(v == c and type(v) is type(c) for c in CHOICES[k]) for k, v in wanted.items()):
+        raise Problem(400, "Bad request.")
+
+    def run(account: Account, _row) -> dict:
+        col, old = account.open(), account.settings()
+        new = {**old, **wanted}
+        if new != old:
+            col.set_config(SETTINGS, new)
+            changed(account, undoable=False)
+        return {"settings": account.settings()}
+
+    res = with_account(run)
+    if wanted.get("denkard") is False:
+        row = current()
+        accounts.get(row[0], row[1]).denkard.disconnect()  # off means nothing more is sent
+    return res
+
+
+@app.post("/api/denkard")
+def denkard_games():
+    """The Denkard Games card. Everything that waits for denkard.ca happens outside the collection's lock."""
+    data = body()
+    action = data.get("action", "show")
+    row = current()
+    account = accounts.get(row[0], row[1])
+    games = account.denkard
+    with account.lock:
+        account.open()
+        if not account.settings()["denkard"]:
+            raise Problem(409, "Turn on the Denkard leaderboard in Settings first.", "off")
+        work = account.denkard_work() if action == "show" else None
+    if not denkard.busy.acquire(timeout=5):
+        raise Problem(503, "Denkard Games is busy. Try again in a moment.", "denkard")
+    try:
+        if action == "connect":
+            return jsonify(games.start())
+        if action == "poll":
+            return jsonify(status=games.poll())
+        if action == "disconnect":
+            games.disconnect()
+        elif action == "seen":
+            games.acknowledge(number(data, "id", 0, 2**53))
+        elif action != "show":
+            raise Problem(400, "Bad request.")
+        games.send(work)
+        return jsonify(games.show())
+    except denkard.Refused as err:
+        raise Problem(503, "Too many people are connecting right now. Try again in a few minutes." if err.status == 429
+                      else "Can't reach denkard.ca right now. Try again in a few minutes.", "denkard") from err
+    finally:
+        denkard.busy.release()
 
 
 @app.post("/api/late")
@@ -1308,7 +1406,7 @@ def build_frame() -> bytes:
 
 
 FRAME = build_frame()
-SHELL = ("app.css", "offline.js", "heatmap.js", "app.js", "manifest.webmanifest", "icon.png")
+SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "manifest.webmanifest", "icon.png")
 VERSION = hashlib.sha256(FRAME + b"".join((HERE / "static" / n).read_bytes() for n in (*SHELL, "index.html", "sw.js"))).hexdigest()[:12]
 INDEX = re.sub(r'(/static/[\w.]+)"', rf'\1?v={VERSION}"', (HERE / "static" / "index.html").read_text("utf-8")).encode()
 WORKER = (HERE / "static" / "sw.js").read_text("utf-8").replace("[[VERSION]]", VERSION).replace(

@@ -46,10 +46,34 @@ deck; the person is told how many.
 - Logging out sends waiting answers, then deletes the saved cards from the device.
 - It needs HTTPS (or localhost), because browsers require that for offline sites.
 
+## Settings
+
+Everything here starts off, so the site looks and works like Anki until someone changes it.
+Choices are kept in the collection's own settings, so they sync to the person's other devices.
+
+- **Review heatmap** and **Denkard leaderboard**, under the deck list.
+- **Look:** a background colour or picture, a button colour, and the size of cards. The picture
+  stays on the device it was chosen on and is never uploaded. It can be kept off the review page. Note types with a background of
+  their own keep it.
+
 ## Heatmap
 
-Under the deck list: a year of reviews by day, cards due on coming days, streaks and averages.
+A year of reviews by day, cards due on coming days, streaks and averages.
 Point at a day or tap it to read its numbers. It's shown without a connection too.
+
+## Denkard leaderboard
+
+[Denkard Games](https://denkard.ca/games) is a study competition at the University of Toronto.
+People who turn it on connect by typing a code on denkard.ca. From then on the server sends:
+
+- the time of each review, never anything from the cards
+- how many cards are due
+- once, the hours studied before connecting, with how many reviews and minutes each had
+
+denkard.ca works out the points and ignores reviews it already has, so this can be used together
+with the Denkard Games add-on. The connection's token is kept in the person's folder in `/data`.
+Turning the leaderboard off, or logging out on the last device, disconnects it and deletes the
+token. Set `DENKARD_URL=` (empty) to remove the leaderboard for everyone.
 
 ## Doesn't work yet
 

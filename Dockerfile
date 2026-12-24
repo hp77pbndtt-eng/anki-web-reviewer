@@ -9,7 +9,7 @@ RUN pip download --no-cache-dir --no-deps -d /tmp/aqt "aqt==${ANKI_VERSION}" \
  && mkdir -p /app && mv /tmp/aqt/x/_aqt/data/web /app/anki-web && rm -r /tmp/aqt
 
 WORKDIR /app
-COPY server.py /app/
+COPY server.py denkard.py /app/
 COPY static /app/static
 ENV PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
 EXPOSE 8090

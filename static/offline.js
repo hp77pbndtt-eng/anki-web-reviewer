@@ -461,8 +461,10 @@ const offline = (() => {
   const remember = quiet((key, value) => put("meta", { key: `kept-${key}`, value }));
   const recall = async (key) => (await get("meta", `kept-${key}`).catch(() => null))?.value;
 
+  const forget = quiet((key) => tx("meta", "readwrite", (s) => s.delete(`kept-${key}`)));
+
   return {
-    ready, clock, setClock, save, keep, keepAll, refresh, note, adopt, answer, undo, next, compare, flush, waiting, has, about, remember, recall,
+    ready, clock, setClock, save, keep, keepAll, refresh, note, adopt, answer, undo, next, compare, flush, waiting, has, about, remember, recall, forget,
     list: async () => list().catch(() => []), remove: quiet(remove), removeAll: quiet(removeAll), stale: (id) => stale.add(id), setUser: quiet(setUser), wipe: quiet(wipe),
   };
 })();

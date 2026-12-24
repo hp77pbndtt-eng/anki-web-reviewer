@@ -123,13 +123,13 @@ async function openDecks(sync = false) {
     showDecks(data);
     await offline.refresh(data.media, data.decks);
     showSaved();
-    showHeat();
+    extras();
   } catch (err) {
     if (err.code !== "offline" || !saved.length) throw err;
     away = true;
     const n = (await offline.waiting()).length;
     showDecks({ decks: saved, today: "", local: true });
-    showHeat();
+    extras();
     notice(`You're offline. These decks are saved on this device.${n ? ` ${n} ${n === 1 ? "review" : "reviews"} will be sent when you're back online.` : ""}`);
   }
 }
@@ -146,20 +146,32 @@ async function showSaved() {
   $("saved").textContent = progress || (choice ? `Saved for offline: all decks, ${what(choice)}` : names.length ? `Saved for offline: ${names.join(", ")}` : "Decks you open are saved for offline.");
 }
 
+// The parts of the deck list that people can turn on in Settings.
+function extras() {
+  if ($("decks").hidden) return;
+  games.show(settings.now.denkard);
+  showHeat();
+}
+
 // The last numbers are shown again without a connection, with the reviews made since.
 async function showHeat() {
+  if (!settings.now.heatmap) return heatmap.show(null);
   let data = null;
   if (!away) {
     try { data = await api("stats"); offline.remember("stats", data); } catch (err) { if (err.code !== "offline") console.warn("heatmap:", err); }
   }
   data ??= await offline.recall("stats");
-  if (!$("decks").hidden) heatmap.show(data, away ? await offline.waiting() : []);
+  if (!$("decks").hidden && settings.now.heatmap) heatmap.show(data, away ? await offline.waiting() : []);
 }
 
+let leaderboard = false; // the server can turn it off for everyone
 function showDecks(data) {
+  $("settings").hidden = !!data.local;
   if (!data.local) {
     media = data.media;
     $("who").textContent = data.user;
+    settings.arrived(data.settings);
+    leaderboard = data.denkard;
   }
   document.querySelector("#decks footer").hidden = !!data.local;
   $("decks").classList.toggle("local", !!data.local);
@@ -283,7 +295,7 @@ function showCard(data) {
   $("ratings").querySelectorAll("button").forEach((b, i) => { b.querySelector("small").textContent = now.buttons[i]; });
   side = "question";
   shownAt = changedAt = performance.now();
-  send({ type: "question", touch: touch.matches, media, files: now.blobs, question: now.question, answer: now.answer, cls: now.class, sounds: now.autoplay ? now.soundsQuestion : [] });
+  send({ type: "question", look: settings.look(), touch: touch.matches, media, files: now.blobs, question: now.question, answer: now.answer, cls: now.class, sounds: now.autoplay ? now.soundsQuestion : [] });
 }
 
 const reveal = () => once(async () => {
@@ -365,6 +377,7 @@ for (const b of $("ratings").querySelectorAll("button")) b.addEventListener("cli
 $("undo").addEventListener("click", undo);
 for (const id of ["back", "done-back"]) $(id).addEventListener("click", () => once(() => openDecks()));
 $("sync").addEventListener("click", () => once(() => openDecks(true)));
+$("settings").addEventListener("click", () => settings.open(leaderboard));
 addEventListener("keydown", (e) => {
   if (isUndo(e) && !$("study").hidden && !document.querySelector("dialog[open]")) {
     e.preventDefault();
@@ -683,6 +696,7 @@ $("login-form").addEventListener("submit", (e) => {
     try {
       await api("login", { username: $("username").value, password: $("password").value });
       await offline.setUser($("username").value.trim());
+      await settings.load();
       $("password").value = "";
       $("login-go").textContent = "Getting your collection…";
       await openDecks();
@@ -697,6 +711,8 @@ $("logout").addEventListener("click", () => once(async () => {
   await sendWaiting(); // if this fails, stay logged in and keep the reviews
   await api("logout");
   await offline.wipe();
+  settings.reset();
+  games.show(false);
   $("deck-list").replaceChildren();
   view("login");
   notice("");
@@ -706,4 +722,8 @@ $("logout").addEventListener("click", () => once(async () => {
 addEventListener("touchstart", () => {}, { passive: true });
 
 navigator.serviceWorker?.register("/sw.js").catch((err) => console.warn("offline use:", err));
-once(() => openDecks());
+once(async () => {
+  await offline.ready;
+  await settings.load();
+  await openDecks();
+});

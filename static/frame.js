@@ -56,9 +56,22 @@
     base.href = `${location.origin === "null" ? new URL(location.href).origin : location.origin}/m/${media}/`;
   }
 
+  // The person's card size and background. A background shows through only where the card has
+  // Anki's usual one, so note types that choose their own colours stay readable.
+  const USUAL = ["rgba(0, 0, 0, 0)", "rgb(255, 255, 255)", "rgb(245, 245, 245)", "rgb(44, 44, 44)", "rgb(47, 47, 49)"];
+  let look = { size: 100, clear: false };
+  function dress() {
+    const { documentElement: root, body } = document;
+    root.classList.remove("clear");
+    const own = getComputedStyle(body);
+    if (look.clear && own.backgroundImage === "none" && USUAL.includes(own.backgroundColor)) root.classList.add("clear");
+    document.getElementById("qa").style.zoom = look.size === 100 ? "" : look.size / 100;
+  }
+
   addEventListener("message", (e) => {
     if (e.source !== parent) return;
     const m = e.data;
+    if (m.look) { look = m.look; dress(); }
     if (m.type === "question") {
       setBase(m.media);
       touch = m.touch;
@@ -133,5 +146,11 @@
     up({ type: "key", key: e.key });
   });
 
-  globalThis.frameStart = () => { theme(); up({ type: "ready" }); };
+  globalThis.frameStart = () => {
+    theme();
+    const watch = new MutationObserver(dress);
+    watch.observe(document.getElementById("qa"), { childList: true });
+    watch.observe(document.body, { attributeFilter: ["class"] });
+    up({ type: "ready" });
+  };
 })();

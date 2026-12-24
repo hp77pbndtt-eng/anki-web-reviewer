@@ -1,11 +1,25 @@
 :root{color-scheme:light dark;--bg:#f5f5f5;--ink:#020202;--dim:#616161;--line:#dcdcdc;--field:#8a8a8a;--soft:#e8e8e8;--bad:#b32d24;--new:#2563c9;--learn:#b8372c;--due:#1f7a4d;--button:#fcfcfc;--button-top:#fff;--button-line:#e4e4e4;--button-shadow:#c4c4c4}
 @media(prefers-color-scheme:dark){:root{--bg:#2c2c2c;--ink:#fcfcfc;--dim:#afafaf;--line:#202020;--field:#858585;--soft:#363636;--bad:#ff8a80;--new:#93c5fd;--learn:#f87171;--due:#22c55e;--button:#404040;--button-top:#4a4a4a;--button-line:#252525;--button-shadow:#141414}}
+/* Choices from Settings. Each colour has a light and a dark version, checked for contrast. */
+:root{--accent:var(--ink);--on:var(--bg)}
+[data-background]:not([data-background=""]){--soft:color-mix(in srgb,var(--bg),var(--ink) 7%);--line:color-mix(in srgb,var(--bg),var(--ink) 13%)}
+[data-background=plain],[data-paper=plain]{--bg:#fff}[data-background=sand],[data-paper=sand]{--bg:#f7efe0}[data-background=sage],[data-paper=sage]{--bg:#eaf2e8}[data-background=sky],[data-paper=sky]{--bg:#e7f0f9}[data-background=lavender],[data-paper=lavender]{--bg:#f0ecf9}[data-background=rose],[data-paper=rose]{--bg:#fbecee}
+[data-paper=""]{--bg:#f5f5f5}[data-ink=""]{--accent:#020202}
+[data-accent]:not([data-accent=""]){--on:#fff}
+[data-accent=blue],[data-ink=blue]{--accent:#1d5fd0}[data-accent=teal],[data-ink=teal]{--accent:#0f7372}[data-accent=green],[data-ink=green]{--accent:#1f7a4d}[data-accent=orange],[data-ink=orange]{--accent:#b04a0c}[data-accent=pink],[data-ink=pink]{--accent:#b8326f}[data-accent=purple],[data-ink=purple]{--accent:#7446c0}
+@media(prefers-color-scheme:dark){
+[data-background=plain],[data-paper=plain]{--bg:#000}[data-background=sand],[data-paper=sand]{--bg:#2d2820}[data-background=sage],[data-paper=sage]{--bg:#222c24}[data-background=sky],[data-paper=sky]{--bg:#1e2a36}[data-background=lavender],[data-paper=lavender]{--bg:#2a2535}[data-background=rose],[data-paper=rose]{--bg:#332528}
+[data-paper=""]{--bg:#2c2c2c}[data-ink=""]{--accent:#fcfcfc}
+[data-accent]:not([data-accent=""]){--on:#111}
+[data-accent=blue],[data-ink=blue]{--accent:#8ab8ff}[data-accent=teal],[data-ink=teal]{--accent:#66cfcb}[data-accent=green],[data-ink=green]{--accent:#6fd39b}[data-accent=orange],[data-ink=orange]{--accent:#f7ab73}[data-accent=pink],[data-ink=pink]{--accent:#f59cc0}[data-accent=purple],[data-ink=purple]{--accent:#c3a2f7}
+}
+#backdrop{position:fixed;inset:0 0 auto;height:100vh;height:100lvh;z-index:-1;background:center/cover no-repeat;opacity:var(--strength)}
 *{box-sizing:border-box}[hidden]{display:none!important}
 html,body{height:100%}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
 .page{max-width:640px;margin:0 auto;padding:32px 20px 64px}h1{font-size:28px;line-height:1.2;margin:0 0 8px}p{margin:0 0 12px}.dim{color:var(--dim)}.error{color:var(--bad)}.error:empty{display:none}
 label{display:block;font-weight:600;margin-top:16px}
 input{width:100%;font:inherit;color:inherit;background:transparent;border:1px solid var(--field);border-radius:8px;padding:10px 12px;min-height:44px;margin:4px 0 8px}
-button{font:inherit;font-weight:600;color:var(--bg);background:var(--ink);border:0;border-radius:8px;padding:10px 18px;min-height:44px;cursor:pointer;touch-action:manipulation}
+button{font:inherit;font-weight:600;color:var(--on);background:var(--accent);border:0;border-radius:8px;padding:10px 18px;min-height:44px;cursor:pointer;touch-action:manipulation}
 button:disabled{opacity:.5;cursor:default}button.plain{background:none;color:var(--ink);padding:10px 12px}button.plain:hover:enabled{background:var(--soft)}
 #login-go{margin:8px 0 24px}#notice{margin:0;padding:10px 20px;background:var(--soft);text-align:center}
 .page header{display:flex;justify-content:space-between;align-items:center}.page header button{margin-right:-12px}
@@ -89,3 +103,31 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:0}dt{color:va
 #menu,#deck-menu{margin-bottom:calc(12px + env(safe-area-inset-bottom));width:calc(100vw - 24px);max-width:480px}}
 @media(max-width:560px) and (hover:hover){.corner{bottom:9px}#controls button{margin:0 3px;min-width:52px}#controls:not(.answering) .corner{margin:0 9px}.answering .corner{display:none}}
 :focus-visible{outline:2px solid var(--new);outline-offset:2px}
+
+/* A picture: words outside cards keep a mostly solid background */
+.decks-only:has(#study:not([hidden])) #backdrop{display:none}
+.picture{--dim:color-mix(in srgb,var(--ink) 76%,var(--bg))}
+.picture #done,.picture #study header,.picture #controls{background:color-mix(in srgb,var(--bg) 80%,transparent)}
+@media(min-width:700px){.picture .page{margin:24px auto;border-radius:16px;background:color-mix(in srgb,var(--bg) 80%,transparent)}}
+@media(max-width:699px){.picture:has(.page:not([hidden])) #backdrop{opacity:calc(var(--strength)*.6)}}
+[data-accent]:not([data-accent=""]) #controls #show{color:var(--on);background:var(--accent);border-color:var(--accent)}
+
+/* Settings */
+input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
+#settings-box h3{font-size:14px;color:var(--dim);font-weight:600;margin:18px 0 4px}#settings-box .tick{align-items:flex-start;border:0;margin:0;padding:8px 0}#settings-box .tick input{margin-top:3px}#settings-box .tick small{display:block;font-size:14px;line-height:1.4}
+.pick{margin:12px 0 4px}.pick span:first-child{font-weight:600}.swatches{display:flex;gap:4px;margin:0 -4px}
+.swatch{position:relative;margin:0;flex:0 1 44px;height:44px;cursor:pointer}.swatch input{position:absolute;inset:0;width:100%;height:100%;min-height:0;margin:0;opacity:0;cursor:pointer}
+.swatch i{position:absolute;inset:0;margin:auto;width:32px;height:32px;border-radius:50%;border:1px solid var(--field)}.swatch [data-paper]{background:var(--bg)}.swatch [data-ink]{background:var(--accent)}
+.swatch input:checked+i{outline:3px solid var(--ink);outline-offset:2px}.swatch input:focus-visible+i{outline:3px solid var(--new);outline-offset:2px}
+.buttons{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}input[type=range]{padding:0;border:0;accent-color:var(--accent)}
+.page header h1{margin-right:auto}
+
+/* Denkard Games */
+#games{margin-top:20px;border-top:1px solid var(--line);padding-top:12px}#games p{margin:6px 0}#games a{color:inherit}
+#games-head{display:flex;align-items:center;gap:4px;min-height:44px}#games-head h2{font-size:16px;margin:0 auto 0 0}#games-head [aria-pressed=true]{background:var(--soft)}
+#games .scroll{margin-top:4px}#games th,#games td{padding:6px 0 6px 12px;text-align:right}#games :is(th,td):first-child{padding-left:0;width:2em;text-align:left}#games :is(th,td):nth-child(2){text-align:left;white-space:normal;overflow-wrap:anywhere}
+#games .me{font-weight:700}#games .team{display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--dim);margin-right:7px}
+#games-lines{margin-top:8px;font-size:15px}#games-lines li{border:0;padding:2px 0}#games-links{font-size:15px}
+#games-code{font-size:32px;font-weight:700;letter-spacing:.08em;text-align:center;user-select:all;-webkit-user-select:all}
+#games .row{align-items:center;justify-content:flex-start}
+@media(max-width:560px){#games :is(th,td):nth-child(4){display:none}#games th,#games td{padding-left:8px}}

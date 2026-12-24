@@ -9,8 +9,11 @@
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/offline.js" defer></script>
 <script src="/static/heatmap.js" defer></script>
+<script src="/static/games.js" defer></script>
+<script src="/static/settings.js" defer></script>
 <script src="/static/app.js" defer></script></head>
 <body>
+<div id="backdrop" aria-hidden="true" hidden></div>
 <p id="notice" role="status" hidden></p>
 
 <main id="login" class="page" hidden>
@@ -28,11 +31,12 @@
 </main>
 
 <main id="decks" class="page" hidden>
-<header><h1>Decks</h1><button id="sync" class="plain">Sync</button></header>
+<header><h1>Decks</h1><button id="settings" class="plain" aria-haspopup="dialog">Settings</button><button id="sync" class="plain">Sync</button></header>
 <div class="columns dim" aria-hidden="true"><span></span><span>New</span><span>Learn</span><span>Due</span></div>
 <ul id="deck-list"></ul>
 <p id="no-decks" hidden>No decks yet. Add some in the Anki app and sync.</p>
 <p id="today" class="dim"></p>
+<section id="games" hidden aria-label="Denkard Games"></section>
 <section id="heat" hidden aria-label="Review heatmap">
 <div id="heat-head"><button id="heat-back" class="plain" aria-label="Year before">‹</button><h2 id="heat-year"></h2><button id="heat-on" class="plain" aria-label="Year after">›</button></div>
 <div id="heat-scroll"><div id="heat-grid" role="group" tabindex="0"></div></div>
@@ -73,6 +77,21 @@
 <label class="tick"><input id="offline-media" type="checkbox" checked> Include pictures and sounds</label>
 <p id="offline-space" class="dim"></p>
 <div class="row"><button type="button" id="offline-remove" class="quiet">Remove</button><button type="button" class="quiet close">Cancel</button><button type="submit">Save</button></div></form></dialog>
+
+<dialog id="settings-box" class="wide"><form method="dialog"><h2>Settings</h2>
+<h3>On the deck list</h3>
+<label class="tick"><input id="set-heatmap" type="checkbox"><span>Review heatmap<small class="dim">Your reviews by day, streaks, and cards due soon.</small></span></label>
+<label class="tick" id="denkard-line"><input id="set-denkard" type="checkbox"><span>Denkard leaderboard<small class="dim">Sends the times of your reviews to denkard.ca once you connect, and nothing from your cards. Turning it off disconnects you.</small></span></label>
+<h3>Look</h3>
+<p class="pick"><span>Background</span> <span id="set-background-name" class="dim"></span></p><div id="set-background" class="swatches" role="radiogroup" aria-label="Background"></div>
+<div class="buttons"><button type="button" id="picture-pick" class="quiet"></button><button type="button" id="picture-remove" class="quiet">Remove picture</button><input id="picture-file" type="file" accept="image/*" hidden></div>
+<div id="picture-more"><label for="picture-strength">How strong the picture looks</label><input id="picture-strength" type="range" min="10" max="80" step="5"></div>
+<label class="tick" id="behind-line"><input id="set-behind" type="checkbox"><span>Show the picture while reviewing<small class="dim">When off, it only shows on the deck list.</small></span></label>
+<p class="pick"><span>Button colour</span> <span id="set-accent-name" class="dim"></span></p><div id="set-accent" class="swatches" role="radiogroup" aria-label="Button colour"></div>
+<label for="set-size">Card size</label><select id="set-size"><option value="80">80%</option><option value="90">90%</option><option value="100">100%</option><option value="110">110%</option><option value="125">125%</option><option value="150">150%</option></select>
+<p id="settings-error" class="error" role="alert"></p>
+<p class="dim">These follow you to your other devices. The picture stays on this one.</p>
+<div class="row"><button type="submit">Done</button></div></form></dialog>
 
 <dialog id="edit-box" class="wide"><form method="dialog"><h2>Edit note</h2>
 <p class="dim">Formatting shows as HTML codes, such as &lt;b&gt;bold&lt;/b&gt;.</p>

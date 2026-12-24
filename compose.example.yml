@@ -15,6 +15,7 @@ services:
       - PUBLIC_URL=https://review.example.com # change: the address people open
       - IP_HEADER=X-Client-IP # set by your proxy, so login limits apply per visitor
       - SOURCE_URL= # a link to your copy of the code, if you changed it
+      # - DENKARD_URL= # uncomment to remove the Denkard leaderboard from Settings
     volumes:
       - ./anki-review-data:/data
       - ./anki-data:/anki-data:ro # change: the sync server's data folder (its SYNC_BASE)

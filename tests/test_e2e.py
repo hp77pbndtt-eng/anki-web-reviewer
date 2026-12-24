@@ -7,6 +7,7 @@ Needs the `anki`, `flask`, `waitress` and `requests` packages, and aqt's web fil
 SYNC_PYTHON can name another Python, to test an older sync server.
 --serve leaves everything running with sample cards, for looking at in a browser.
 """
+import json
 import os
 import signal
 import socket
@@ -22,9 +23,11 @@ from anki import sync_pb2
 from anki.collection import Collection
 from anki.consts import MODEL_CLOZE
 
+from fake_denkard import Fake
+
 HERE = Path(__file__).resolve().parent.parent
 WORK = Path(tempfile.mkdtemp(prefix="anki-review-test-"))
-PORT = int(os.environ.get("TEST_PORT", "27711"))  # and the one after it
+PORT = int(os.environ.get("TEST_PORT", "27711"))  # and the two after it
 SYNC, WEB = f"http://127.0.0.1:{PORT}/", f"http://localhost:{PORT + 1}"
 USERS = {"sam": "sam-test-only", "alex": "alex-test-only", "empty": "empty-test-only"}
 FULL = (2, 3, 4)
@@ -61,7 +64,7 @@ def start_sync():
 
 def start_web():
     env = {**os.environ, "SYNC_URL": SYNC, "PUBLIC_URL": WEB, "DATA_DIR": str(WORK / "web"), "MEDIA_ROOT": str(WORK / "srv"),
-           "HOST": "127.0.0.1", "PORT": str(PORT + 1), "SYNC_AFTER_IDLE": "3600"}
+           "HOST": "127.0.0.1", "PORT": str(PORT + 1), "SYNC_AFTER_IDLE": os.environ.get("SYNC_AFTER_IDLE", "3600"), "DENKARD_URL": f"http://127.0.0.1:{PORT + 2}"}
     p = subprocess.Popen([sys.executable, str(HERE / "server.py")], env=env, stdout=open(WORK / "web.log", "a"), stderr=subprocess.STDOUT)
     wait(WEB + "/health")
     return p
@@ -184,10 +187,11 @@ def sample_history(col, cards):
 
 def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so the servers below are stopped too
-    for port in (PORT, PORT + 1):
+    for port in (PORT, PORT + 1, PORT + 2):
         with socket.socket() as s:
             if s.connect_ex(("127.0.0.1", port)) == 0:
                 raise SystemExit(f"Port {port} is in use. Stop what's using it, or set TEST_PORT.")
+    denkard = Fake(PORT + 2)
     procs = {"sync": start_sync(), "web": start_web()}
     try:
         desk = Desktop("desk", "sam")
@@ -201,6 +205,7 @@ def main():
             print(f"serving {WEB}  user sam  ({WORK})", flush=True)
             # SIGUSR1 stops the website, or starts it again, for testing without a connection.
             toggled = []
+            denkard.approved = True  # connecting works at once
             signal.signal(signal.SIGUSR1, lambda *_: toggled.append(1))
             while True:
                 signal.pause()
@@ -210,14 +215,14 @@ def main():
                         procs["web"].terminate(); procs["web"].wait()
                     else:
                         procs["web"] = start_web()
-        run(procs, desk)
+        run(procs, desk, denkard)
         print(f"\n{passed} checks passed")
     finally:
         for p in procs.values():
             p.kill()
 
 
-def run(procs, desk):
+def run(procs, desk, denkard):
     web = Web()
     # Logging in
     check("not logged in is refused", web.raw("decks").status_code == 401)
@@ -429,6 +434,61 @@ def run(procs, desk):
     ahead = dict(map(tuple, s["due"]))
     check("and the cards due on coming days", ahead.get(4, 0) >= 1 and sum(ahead.values()) == desk.col.db.scalar("select count() from cards where type = 2 and queue != -1"), ahead)
 
+    # Settings
+    first = web("decks")["settings"]
+    check("everything extra starts off", first == {"heatmap": False, "denkard": False, "background": "", "accent": "", "size": 100}, first)
+    check("Denkard Games can't be used while it's off", web.raw("denkard", action="connect").status_code == 409 and not denkard.asked)
+    check("unknown settings are refused", all(web.raw("settings", settings=x).status_code == 400 for x in ({"heatmap": 1}, {"other": True}, {"accent": "red;}"}, {"size": True}, {}, None, [])))
+    r = web("settings", settings={"heatmap": True, "accent": "blue"})["settings"]
+    web("decks", sync=True); desk.sync()
+    check("settings are saved and sync", r["heatmap"] and r["accent"] == "blue" and not r["denkard"] and desk.col.get_config("webReviewer") == r, r)
+    desk.col.set_config("webReviewer", {"size": "huge", "accent": "blue"}); desk.sync()
+    r = web("decks", sync=True)["settings"]
+    check("damaged settings fall back to the usual ones", r["size"] == 100 and r["accent"] == "blue" and not r["heatmap"], r)
+
+    # Denkard Games
+    web("settings", settings={"denkard": True})
+    check("turning it on sends nothing", web("denkard") == {"connected": False} and not denkard.asked, denkard.asked)
+    code = web("denkard", action="connect")
+    check("connecting shows a code, not the secret", code["code"] == "KQ7M-2XPD" and "secret" not in str(code) and "s3cret" not in str(code), code)
+    check("nothing happens until it's typed in", web("denkard", action="poll") == {"status": "pending"})
+    denkard.approved = True
+    check("then it connects", web("denkard", action="poll") == {"status": "connected"})
+    old = desk.col.db.scalar("select count() from revlog where ease > 0 and type in (0, 1, 2, 3)")
+    r = web("denkard")
+    check("older reviews only count as days studied", not denkard.reviews and len(denkard.hours) == len(denkard.counts) and sum(h[1] for h in denkard.counts) == old, (denkard.reviews, denkard.counts, old))
+    check("the page gets the boards without the token", r["daily"]["players"][0]["display_name"] == "Hal" and "dkg_" not in str(r) and "avatar" not in str(r), r)
+    kept = next((WORK / "web/collections").glob("*/denkard.json"))
+    check("the token is readable only by the server's user", kept.stat().st_mode & 0o777 == 0o600)
+    page = web("study", deck=top["BIO230"]["id"]); page = web.rate(page, 3); page = web.rate(page, 1)
+    web("decks"); r = web("denkard"); desk.sync()
+    newest = set(desk.col.db.list("select id from revlog where ease > 0 order by id desc limit 2"))
+    check("new reviews are sent with the times they were made", denkard.reviews == newest and set(denkard.last["reviews"][0]) == {"timestamp"} and denkard.last["due_left"] > 0 and "caught_up" not in denkard.last, (denkard.last, newest))
+    check("only times and the number due are sent", {k for path, d in denkard.asked for k in d} <= {"device", "secret", "hours", "reviews", "due_left", "caught_up"} and str(denkard.asked).count("BIO230") == 0)
+    n = len([1 for path, _ in denkard.asked if path == "submit"]); web("denkard")
+    check("nothing is sent twice", len([1 for path, _ in denkard.asked if path == "submit"]) == n)
+    desk.col.db.execute("insert into revlog values (?, ?, -1, 3, 10, 5, 2500, 3000, 1)", min(newest) - 1, desk.col.find_cards("")[0]); desk.col.set_config("touched", True); desk.sync()
+    web("decks", sync=True)
+    state = json.loads(kept.read_text()); kept.write_text(json.dumps({**state, "floor": min(newest) - 10})); web("denkard")
+    check("a review that arrives late from another device is sent too", min(newest) - 1 in denkard.reviews)
+    denkard.broken = 503
+    page = web("study", deck=top["BIO230"]["id"]); web.rate(page, 3); web("decks"); r = web("denkard")
+    check("when denkard.ca is down, the last boards stay and it says so", r["daily"] and "sent later" in r["problem"], r)
+    before = len(denkard.reviews); denkard.broken = None; r = web("denkard")
+    check("and the reviews are sent once it's back", len(denkard.reviews) == before + 1 and not r["problem"], r)
+    denkard.warnings = [{"id": 3, "message": "Please slow down."}]
+    page = web("study", deck=top["BIO230"]["id"]); web.rate(page, 3); web("decks")
+    check("a warning shows until it's read", web("denkard")["warnings"] == [{"id": 3, "message": "Please slow down."}] and web("denkard", action="seen", id=3)["warnings"] == [] and not denkard.warnings)
+    denkard.banned = True
+    page = web("study", deck=top["BIO230"]["id"]); web.rate(page, 3); web("decks"); r = web("denkard"); n = len(denkard.asked); web("denkard")
+    check("a ban is explained and stops sending", r["paused"] and "Testing" in r["problem"] and len(denkard.asked) == n, r)
+    denkard.banned = False
+    web("settings", settings={"denkard": False})
+    check("turning it off disconnects and forgets the token", not any(denkard.tokens.values()) and not kept.exists())
+    n = len(denkard.asked); page = web("study", deck=top["BIO230"]["id"]); web.rate(page, 3); web("decks")
+    check("and sends nothing more", len(denkard.asked) == n)
+    web("settings", settings={"denkard": True}); web("denkard", action="connect"); web("denkard", action="poll")
+
     # Media
     media = web("decks")["media"]
     name = "cell%20diagram%20%C3%A9.png"
@@ -445,7 +505,9 @@ def run(procs, desk):
     check("one device logging out leaves the other", second.raw("decks").ok and web.raw("decks").status_code == 401)
     desk.sync(); before = len(desk.reviews())
     page = second.rate(second("study", deck=top["BIO230"]["id"]), 3)
+    sent = len(denkard.reviews)
     second("logout"); desk.sync()
+    check("logging out sends the last reviews to Denkard Games, then disconnects", len(denkard.reviews) == sent + 1 and not any(denkard.tokens.values()), denkard.tokens)
     check("logging out syncs first", len(desk.reviews()) == before + 1)
     check("the last log-out deletes the copy", not list((WORK / "web/collections").glob("*/collection.anki2")), list((WORK / "web/collections").glob("*")))
     check("media links stop working after log-out", requests.get(f"{WEB}/m/{media}/{name}").status_code == 404)
