@@ -343,6 +343,19 @@ def run(procs, desk, denkard):
     check("the editor is sealed", "sandbox allow-scripts;" in csp and "script-src 'sha256-" in csp and "connect-src" not in csp and "default-src 'none'" in csp, csp)
     web("change", action="delete", cards=[got_["id"]]); web("decks"); desk.sync()
 
+    # Text-to-speech
+    mm = desk.col.models; talks = mm.copy(mm.by_name("Basic")); talks["name"] = "Talking"
+    talks["tmpls"][0]["qfmt"] = "{{Front}} {{tts ja_JP voices=Apple_Otoya,Microsoft_Haruka speed=1.4:Front}}"
+    talks["tmpls"][0]["afmt"] = "{{FrontSide}}<hr id=answer>{{Back}}[anki:tts lang=fr_FR]Bonjour <b>{{Back}}</b>[/anki:tts]{{tts en_US:cloze-only:Back}}"
+    mm.update_dict(talks)
+    n_ = desk.col.new_note(mm.by_name("Talking")); n_["Front"] = '<i>one</i> &amp; "two" &lt;b&gt; [sound:beep.wav]'; n_["Back"] = "chat"
+    desk.col.add_note(n_, desk.col.decks.id("Speech")); desk.sync(); web("decks", sync=True)
+    said = web("cards", ids=[str(n_.card_ids()[0])])["cards"][0]
+    check("cards say what to read aloud", said["soundsQuestion"] == ["beep.wav", {"text": 'one & "two" <b>', "lang": "ja_JP", "voices": ["Apple_Otoya", "Microsoft_Haruka"], "speed": 1.4}], said["soundsQuestion"])
+    check("nothing to say leaves no button", said["soundsAnswer"] == [{"text": "Bonjour chat", "lang": "fr_FR", "voices": [], "speed": 1.0}] and said["answer"].count("data-say") == 2 and "anki:" not in said["answer"], said["answer"])
+    check("spoken text can't break out of its button", "&quot;two\\&quot; &lt;b&gt;" in said["question"] or '\\&quot;two\\&quot; &lt;b&gt;' in said["question"], said["question"])
+    desk.col.remove_notes([n_.id]); desk.col.decks.remove([desk.col.decks.id("Speech")]); desk.sync(); web("decks", sync=True)
+
     # Statistics
     web("decks"); desk.sync()
     g_ = web("graphs"); mine_ = desk.col._backend.graphs(search="", days=0); count_ = desk.col.db.scalar

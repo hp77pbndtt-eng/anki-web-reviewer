@@ -53,6 +53,13 @@ are, up to 5 MB. Without a connection, pictures wait on the device with their no
 The server gives each picture to the sync server the way a syncing device does, so it reaches the
 person's other devices. It still only reads the sync server's folder.
 
+## Text-to-speech
+
+Note types with `{{tts …}}` in their template are read aloud, using their language, voice and speed.
+The browser does the speaking, and only with voices stored on the device, because the online ones
+in some browsers send the card's text to a company. So it also works offline, and the voice can
+differ between devices. If a device has no voice for a language, the page says so.
+
 ## Statistics
 
 **Statistics** under the deck list, the T key there, or the ⋯ menu beside a deck. It shows today,
@@ -132,7 +139,7 @@ token. Set `DENKARD_URL=` (empty) to remove the leaderboard for everyone.
 
 ## Doesn't work yet
 
-Adding sounds, text colours, making image occlusion notes, text-to-speech, pictures loaded
+Adding sounds, text colours, making image occlusion notes, pictures loaded
 from other websites, custom scheduling code and add-ons.
 
 ## Good to know

@@ -2,7 +2,7 @@
 (() => {
   const up = (msg) => parent.postMessage(msg, "*");
   const dark = matchMedia("(prefers-color-scheme: dark)");
-  let audio = null;
+  let audio = null, saying = 0, after = null;
 
   // Anki's scripts call this to talk to the desktop app.
   globalThis.pycmd = globalThis.bridgeCommand = (cmd) => { if (cmd === "ans") up({ type: "key", key: "Enter" }); };
@@ -16,11 +16,19 @@
   function stop() {
     audio?.pause();
     audio = null;
+    if (after) up({ type: "hush" });
+    after = null;
   }
+  // File names, and text for the page outside to speak (see speech.js).
   function play(list) {
     stop();
     const [first, ...rest] = list;
     if (!first) return;
+    if (first.text) {
+      after = () => play(rest);
+      up({ type: "say", id: ++saying, say: first });
+      return;
+    }
     audio = new Audio(new URL(first, document.baseURI).href);
     audio.onended = () => play(rest);
     // Phones may refuse sound until the first tap; the play button still works.
@@ -37,6 +45,7 @@
     urls = Object.fromEntries(Object.entries(files).map(([name, blob]) => [name, URL.createObjectURL(blob)]));
   }
   function saved(ref) {
+    if (ref.text) return ref; // to be spoken
     const box = document.createElement("textarea");
     box.innerHTML = ref;
     try { return urls[decodeURIComponent(box.value).trim()] ?? ref; } catch { return ref; }
@@ -85,6 +94,11 @@
       play(m.sounds.map(saved));
     } else if (m.type === "replay") {
       play(m.sounds.map(saved));
+    } else if (m.type === "said") {
+      if (m.id !== saying) return;
+      const next = after;
+      after = null;
+      next?.();
     } else if (m.type === "get-typed") {
       up({ type: "typed", text: document.getElementById("typeans")?.value ?? "" });
     } else if (m.type === "clear") {
@@ -95,7 +109,7 @@
 
   // On touch screens, a tap that isn't on something with its own job flips or rates the card.
   let touch = false;
-  const OWN_JOB = "a,button,input,textarea,select,option,label,summary,audio,video,iframe,[onclick],[ontouchstart],[ontouchend],[role=button],[contenteditable],[data-play]";
+  const OWN_JOB = "a,button,input,textarea,select,option,label,summary,audio,video,iframe,[onclick],[ontouchstart],[ontouchend],[role=button],[contenteditable],[data-play],[data-say]";
   let start = null, blocked = false;
   addEventListener("touchstart", (e) => {
     const t = e.touches[0];
@@ -116,11 +130,11 @@
 
   addEventListener("click", (e) => {
     blocked = e.defaultPrevented;
-    const button = e.target.closest?.("[data-play]");
+    const button = e.target.closest?.("[data-play],[data-say]");
     const link = e.target.closest?.("a[href]");
     if (button) {
       e.preventDefault();
-      play([button.dataset.play]);
+      play([button.dataset.say ? JSON.parse(button.dataset.say) : button.dataset.play]);
     } else if (link && /^https?:/.test(link.href) && !link.getAttribute("href").startsWith("#")) {
       e.preventDefault();
       open(link.href, "_blank", "noopener");

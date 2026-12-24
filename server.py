@@ -34,7 +34,7 @@ from anki._backend import RustBackend
 from anki.collection import Collection, SearchNode
 from anki.decks import UpdateDeckConfigs
 from anki.errors import AnkiException, CustomStudyError, FilteredDeckError, NetworkError, NotFoundError, SearchError, SyncError, SyncErrorKind
-from anki.sound import SoundOrVideoTag
+from anki.sound import SoundOrVideoTag, TTSTag
 from flask import Flask, abort, jsonify, make_response, request, send_file, send_from_directory
 
 import denkard
@@ -435,19 +435,30 @@ PLAY_PATTERN = re.compile(r"\[anki:play:([qa]):(\d+)\]")
 TYPED = "<!--typed-answer-->"
 VIDEO = (".mp4", ".webm", ".mov", ".m4v", ".mkv", ".ogv", ".mpg", ".mpeg", ".avi")
 PLAY_ICON = '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="29"></circle><path d="M56.502,32.301l-37.502,20.101l0.329,-40.804l37.173,20.703Z"></path></svg>'
+PLAYER = '<a class="replay-button soundLink" href="#" role="button" aria-label="{}" data-{}="{}">' + PLAY_ICON + "</a>"
+SOUNDS = re.compile(r"\[sound:([^\]]+)\]")
+
+
+def spoken(tag) -> dict | None:
+    """What a {{tts …}} in a template asks for. The browser does the speaking."""
+    text = SOUNDS.sub(" ", tag.field_text).strip() if isinstance(tag, TTSTag) else ""
+    return {"text": text, "lang": tag.lang, "voices": list(tag.voices), "speed": round(tag.speed, 2)} if text else None
 
 
 def add_players(text: str, tags: dict[str, list]) -> str:
     def swap(match: re.Match) -> str:
         side = tags[match[1]]
         index = int(match[2])
-        if index >= len(side) or not isinstance(side[index], SoundOrVideoTag):
-            return ""  # text-to-speech isn't supported
+        if index >= len(side):
+            return ""
+        if not isinstance(side[index], SoundOrVideoTag):
+            say = spoken(side[index])
+            return PLAYER.format("Read aloud", "say", html.escape(json.dumps(say))) if say else ""
         name = side[index].filename
         src = html.escape(quote(name))
         if name.lower().endswith(VIDEO):
             return f'<video controls playsinline src="{src}"></video>'
-        return f'<a class="replay-button soundLink" href="#" role="button" aria-label="Play audio" data-play="{src}">{PLAY_ICON}</a>'
+        return PLAYER.format("Play audio", "play", src)
 
     return PLAY_PATTERN.sub(swap, text)
 
@@ -583,8 +594,10 @@ def render(account: Account, card, states, queue: str, places: Places | None = N
     tags = {"q": card.question_av_tags(), "a": card.answer_av_tags()}
     escape = col.media.escape_media_filenames
 
-    def sounds(side: str) -> list[str]:
-        return [quote(t.filename) for t in tags[side] if isinstance(t, SoundOrVideoTag) and not t.filename.lower().endswith(VIDEO)]
+    def sounds(side: str) -> list:
+        """What plays by itself, in order: file names, and text to speak."""
+        found = (spoken(t) if not isinstance(t, SoundOrVideoTag) else None if t.filename.lower().endswith(VIDEO) else quote(t.filename) for t in tags[side])
+        return [x for x in found if x]
 
     question, answer = add_players(escape(question), tags), add_players(escape(answer), tags)
     places = places or Places(col)
@@ -935,9 +948,6 @@ def saved_cards():
         return {"cards": cards, "time": now_ms()}
 
     return with_account(run)
-
-
-SOUNDS = re.compile(r"\[sound:([^\]]+)\]")
 
 
 @app.post("/api/sizes")
@@ -1934,7 +1944,7 @@ EDITOR_CSP = (
     "sandbox allow-scripts; default-src 'none'; script-src 'sha256-" + base64.b64encode(hashlib.sha256(re.search(rb"<script>(.*?)</script>", EDITOR, re.S)[1]).digest()).decode()
     + f"'; style-src 'unsafe-inline'; img-src {PUBLIC_URL} data: blob:; form-action 'none'; base-uri {PUBLIC_URL}; frame-ancestors {PUBLIC_URL}"
 )
-SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "editor.js", "add.js", "browse.js", "options.js", "stats.js", "manifest.webmanifest", "icon.png")
+SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "editor.js", "add.js", "browse.js", "options.js", "stats.js", "speech.js", "manifest.webmanifest", "icon.png")
 VERSION = hashlib.sha256(FRAME + EDITOR + b"".join((HERE / "static" / n).read_bytes() for n in (*SHELL, "index.html", "sw.js"))).hexdigest()[:12]
 INDEX = re.sub(r'(/static/[\w.]+)"', rf'\1?v={VERSION}"', (HERE / "static" / "index.html").read_text("utf-8")).encode()
 WORKER = (HERE / "static" / "sw.js").read_text("utf-8").replace("[[VERSION]]", VERSION).replace(

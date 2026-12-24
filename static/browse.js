@@ -163,7 +163,7 @@ const browser = (() => {
   const frame = $("look-card");
   let ready = null;
   const load = () => (ready ??= new Promise((resolve) => {
-    addEventListener("message", (e) => { if (e.source === frame.contentWindow && e.data?.type === "ready") resolve(); });
+    addEventListener("message", (e) => { if (e.source !== frame.contentWindow) return; if (e.data?.type === "ready") resolve(); else speech.heard(e); });
     frame.src = `/frame${VERSION}`;
   }));
   const preview = (r) => once(async () => {

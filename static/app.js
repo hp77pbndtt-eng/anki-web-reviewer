@@ -246,6 +246,7 @@ function loadFrame() {
       if (e.source !== frame.contentWindow) return;
       const msg = e.data ?? {};
       if (msg.type === "ready") resolve();
+      else if (speech.heard(e)) return;
       else if (msg.type === "typed") typedReply?.(String(msg.text ?? ""));
       else if (msg.type === "key") key(String(msg.key));
       else if (msg.type === "tap") tap(msg.side);
@@ -335,6 +336,7 @@ function showCard(data) {
   $("ratings").querySelectorAll("button").forEach((b, i) => { b.querySelector("small").textContent = now.buttons[i]; });
   side = "question";
   shownAt = changedAt = performance.now();
+  speech.expect(now);
   send({ type: "question", look: settings.look(), touch: touch.matches, media, files: now.blobs, question: now.question, answer: now.answer, cls: now.class, sounds: now.autoplay ? now.soundsQuestion : [] });
 }
 
@@ -760,6 +762,7 @@ $("done-unbury").addEventListener("click", () => once(async () => {
 browser.start();
 options.start();
 stats.start();
+speech.start();
 
 // Log in and out
 $("login-form").addEventListener("submit", (e) => {
