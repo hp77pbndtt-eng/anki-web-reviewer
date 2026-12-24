@@ -53,6 +53,14 @@ are, up to 5 MB. Without a connection, pictures wait on the device with their no
 The server gives each picture to the sync server the way a syncing device does, so it reaches the
 person's other devices. It still only reads the sync server's folder.
 
+## Statistics
+
+**Statistics** under the deck list, the T key there, or the ⋯ menu beside a deck. It shows today,
+coming reviews, reviews and time by day, card counts, retention, answer buttons, time of day,
+intervals, ease (or difficulty and recall with FSRS) and cards added, for a month, three months, a
+year or everything. The numbers come from Anki's own statistics. Every column can be read by
+pointing, tapping or with the arrow keys. Offline it shows what was last opened, with its date.
+
 ## Deck options
 
 **Options…** in the ⋯ menu beside a deck: daily limits for the preset, one deck or just today,
@@ -124,8 +132,8 @@ token. Set `DENKARD_URL=` (empty) to remove the leaderboard for everyone.
 
 ## Doesn't work yet
 
-Adding sounds, text colours, making image occlusion notes, full statistics, text-to-speech,
-pictures loaded from other websites, custom scheduling code and add-ons.
+Adding sounds, text colours, making image occlusion notes, text-to-speech, pictures loaded
+from other websites, custom scheduling code and add-ons.
 
 ## Good to know
 

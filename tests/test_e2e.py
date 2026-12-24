@@ -343,6 +343,15 @@ def run(procs, desk, denkard):
     check("the editor is sealed", "sandbox allow-scripts;" in csp and "script-src 'sha256-" in csp and "connect-src" not in csp and "default-src 'none'" in csp, csp)
     web("change", action="delete", cards=[got_["id"]]); web("decks"); desk.sync()
 
+    # Statistics
+    web("decks"); desk.sync()
+    g_ = web("graphs"); mine_ = desk.col._backend.graphs(search="", days=0); count_ = desk.col.db.scalar
+    check("statistics match Anki's own", g_["cards"]["new"] == mine_.card_counts.excluding_inactive.newCards and g_["due"] == sorted([k, v] for k, v in mine_.future_due.future_due.items()) and g_["today"]["answers"] == mine_.today.answer_count > 0
+          and g_["buttons"]["all_time"]["learning"] == list(mine_.buttons.all_time.learning) and g_["added"] == sorted([k, v] for k, v in mine_.added.added.items()), g_)
+    check("and the cards and reviews behind them", sum(g_["cards"].values()) == count_("select count() from cards") and sum(sum(r[1:]) for r in g_["reviews"]) == count_("select count() from revlog where ease between 1 and 4"), (g_["cards"], g_["reviews"]))
+    one_ = web("graphs", deck=top["Lecture 1"]["id"])
+    check("a deck's statistics are its own", sum(one_["cards"].values()) == 12 and web.raw("graphs", deck="77").status_code == 404, one_["cards"])
+
     # Deck options
     bio, sub, other = top["BIO230"]["id"], top["Lecture 1"]["id"], "1"
     opts_ = lambda deck: web("options", deck=deck)

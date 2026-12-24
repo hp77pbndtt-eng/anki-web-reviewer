@@ -1005,6 +1005,39 @@ def stats():
     return with_account(run)
 
 
+@app.post("/api/graphs")
+def graphs():
+    """The numbers behind Anki's statistics screen, for one deck with its subdecks or for all."""
+    data = body()
+
+    def run(account: Account, _row) -> dict:
+        col = account.open()
+        search = col.build_search_string(SearchNode(deck=col.decks.name(find_deck(col, data)))) if data.get("deck") else ""
+        g = col._backend.graphs(search=search, days=0)
+        pairs = lambda found: sorted([k, v] for k, v in found.items())
+        kinds = ("mature", "young", "learn", "relearn", "filtered")
+        by_day = lambda found: [[d, *(getattr(found[d], k) for k in kinds)] for d in sorted(found)]
+        spans = ("one_month", "three_months", "one_year", "all_time")
+        c, t, kept = g.card_counts.excluding_inactive, g.today, g.true_retention
+        return {
+            "at": now_ms(), "rollover": g.rollover_hour, "fsrs": g.fsrs,
+            "decks": [{"id": str(d.id), "name": d.name} for d in col.decks.all_names_and_ids(skip_empty_default=True)],
+            "today": {"answers": t.answer_count, "ms": t.answer_millis, "correct": t.correct_count, "mature": t.mature_count, "matureCorrect": t.mature_correct,
+                      "learn": t.learn_count, "review": t.review_count, "relearn": t.relearn_count, "early": t.early_review_count},
+            "due": pairs(g.future_due.future_due), "added": pairs(g.added.added), "intervals": pairs(g.intervals.intervals),
+            "reviews": by_day(g.reviews.count), "times": by_day(g.reviews.time),
+            "cards": {"new": c.newCards, "learn": c.learn, "relearn": c.relearn, "young": c.young, "mature": c.mature, "suspended": c.suspended, "buried": c.buried},
+            "retention": {k: [getattr(getattr(kept, f), x) for x in ("young_passed", "young_failed", "mature_passed", "mature_failed")]
+                          for k, f in (("today", "today"), ("yesterday", "yesterday"), ("week", "week"), ("month", "month"), ("year", "year"), ("all", "all_time"))},
+            "buttons": {s: {k: list(getattr(getattr(g.buttons, s), k)) for k in ("learning", "young", "mature")} for s in spans},
+            "hours": {s: [[h.total, h.correct] for h in getattr(g.hours, s)] for s in spans},
+            "eases": {"rows": pairs(g.eases.eases), "average": g.eases.average}, "difficulty": {"rows": pairs(g.difficulty.eases), "average": g.difficulty.average},
+            "recall": {"rows": pairs(g.retrievability.retrievability), "average": g.retrievability.average, "known": g.retrievability.sum_by_card},
+        }
+
+    return with_account(run)
+
+
 @app.post("/api/settings")
 def save_settings():
     data = body()
@@ -1901,7 +1934,7 @@ EDITOR_CSP = (
     "sandbox allow-scripts; default-src 'none'; script-src 'sha256-" + base64.b64encode(hashlib.sha256(re.search(rb"<script>(.*?)</script>", EDITOR, re.S)[1]).digest()).decode()
     + f"'; style-src 'unsafe-inline'; img-src {PUBLIC_URL} data: blob:; form-action 'none'; base-uri {PUBLIC_URL}; frame-ancestors {PUBLIC_URL}"
 )
-SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "editor.js", "add.js", "browse.js", "options.js", "manifest.webmanifest", "icon.png")
+SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "editor.js", "add.js", "browse.js", "options.js", "stats.js", "manifest.webmanifest", "icon.png")
 VERSION = hashlib.sha256(FRAME + EDITOR + b"".join((HERE / "static" / n).read_bytes() for n in (*SHELL, "index.html", "sw.js"))).hexdigest()[:12]
 INDEX = re.sub(r'(/static/[\w.]+)"', rf'\1?v={VERSION}"', (HERE / "static" / "index.html").read_text("utf-8")).encode()
 WORKER = (HERE / "static" / "sw.js").read_text("utf-8").replace("[[VERSION]]", VERSION).replace(

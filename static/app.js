@@ -16,7 +16,7 @@ class ApiError extends Error {
 }
 
 const NO_CONNECTION = "Can't connect right now. Check your connection and try again.";
-const QUICK = ["study", "answer", "compare", "undo", "act", "adding", "add", "add-check", "browse", "change", "note", "edit"]; // give up on these soon, to go on offline
+const QUICK = ["study", "answer", "compare", "undo", "act", "adding", "add", "add-check", "browse", "change", "note", "edit", "graphs"]; // give up on these soon, to go on offline
 
 async function api(path, data = {}) {
   let res, reply;
@@ -67,6 +67,7 @@ async function look() {
       if (!media) ({ media } = await api("decks")); // the page was opened offline
       away = false;
       if (!$("browse").hidden) await browser.refresh();
+      else if (!$("stats").hidden) await stats.refresh();
       else if (!$("decks").hidden || (!$("study").hidden && !now)) await once($("decks").hidden ? () => enter(deck.id) : () => openDecks());
       else {
         $("undo").disabled = true; // those answers have been sent
@@ -90,7 +91,7 @@ function notice(text) {
 }
 
 function view(name) {
-  for (const id of ["login", "decks", "browse", "study"]) $(id).hidden = id !== name;
+  for (const id of ["login", "decks", "browse", "stats", "study"]) $(id).hidden = id !== name;
   if (name !== "study") { $("toast").textContent = ""; side = "none"; now = null; send({ type: "clear" }); }
 }
 
@@ -433,6 +434,7 @@ addEventListener("keydown", (e) => {
   }
   if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   if (e.key === "a" && !$("decks").hidden) { e.preventDefault(); once(() => adding.open()); return; }
+  if (e.key === "t" && !$("decks").hidden) { e.preventDefault(); once(() => stats.open()); return; }
   if (e.key === "b" && !$("decks").hidden) { e.preventDefault(); once(() => browser.open()); return; }
   if ($("study").hidden) return;
   // Let Space and Enter press a button that has keyboard focus.
@@ -535,7 +537,7 @@ function deckMenu(d) {
   $("deck-menu-name").textContent = d.name;
   $("deck-items").replaceChildren(...(d.filtered
     ? [item("Rebuild", "", run("rebuild"), box), item("Empty", "", run("empty"), box), item("Delete (cards go back to their decks)", "", run("delete"), box)]
-    : [item("Browse cards", "", () => once(() => browser.open(d.id)), box), item("Add cards…", "", () => once(() => adding.open(d.id)), box), item("Custom study", "", () => openCustom(d.id), box), item("Unbury cards", "", run("unbury"), box), item("Options…", "", () => options.open(d), box)]));
+    : [item("Browse cards", "", () => once(() => browser.open(d.id)), box), item("Add cards…", "", () => once(() => adding.open(d.id)), box), item("Custom study", "", () => openCustom(d.id), box), item("Unbury cards", "", run("unbury"), box), item("Options…", "", () => options.open(d), box), item("Statistics", "", () => once(() => stats.open(d.id)), box)]));
   $("deck-items").append(item("Offline copy…", "", () => openOffline(d), box));
   box.showModal();
 }
@@ -757,6 +759,7 @@ $("done-unbury").addEventListener("click", () => once(async () => {
 
 browser.start();
 options.start();
+stats.start();
 
 // Log in and out
 $("login-form").addEventListener("submit", (e) => {

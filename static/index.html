@@ -15,6 +15,7 @@
 <script src="/static/add.js" defer></script>
 <script src="/static/browse.js" defer></script>
 <script src="/static/options.js" defer></script>
+<script src="/static/stats.js" defer></script>
 <script src="/static/app.js" defer></script></head>
 <body>
 <div id="backdrop" aria-hidden="true" hidden></div>
@@ -39,7 +40,7 @@
 <div class="columns dim" aria-hidden="true"><span></span><span>New</span><span>Learn</span><span>Due</span></div>
 <ul id="deck-list"></ul>
 <p id="no-decks" hidden>No decks yet. Make one in the Anki app and sync.</p>
-<p id="today" class="dim"></p>
+<div id="today-line"><p id="today" class="dim"></p><button id="stats-open" class="quiet" title="Statistics (T)">Statistics</button></div>
 <section id="games" hidden aria-label="Denkard Games"></section>
 <section id="heat" hidden aria-label="Review heatmap">
 <div id="heat-head"><button id="heat-back" class="plain" aria-label="Year before">‹</button><h2 id="heat-year"></h2><button id="heat-on" class="plain" aria-label="Year after">›</button></div>
@@ -63,6 +64,13 @@
 <ul id="browse-list"></ul>
 <button id="browse-more" class="quiet" hidden>Show more</button>
 <div id="browse-bar" hidden><span id="browse-picked"></span><button id="browse-all" class="quiet">Select all</button><button id="browse-act" aria-haspopup="dialog">Actions</button></div>
+</main>
+
+<main id="stats" class="page" hidden>
+<header><h1>Statistics</h1><button id="stats-back" class="plain">Decks</button></header>
+<div id="stats-choices"><select id="stats-deck" aria-label="Deck"></select><div id="stats-period" class="segments" role="group" aria-label="Period"><button type="button" value="month">Month</button><button type="button" value="quarter">3 months</button><button type="button" value="year">Year</button><button type="button" value="all">All</button></div></div>
+<p id="stats-about" class="dim" hidden></p>
+<div id="stats-charts"></div>
 </main>
 
 <main id="study" hidden>
