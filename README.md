@@ -33,6 +33,13 @@ It works without a connection once it has been opened with one. Notes wait on th
 added on the next visit online, never twice. If one is refused, for example because its deck was
 deleted, it stays under **Add** with the reason.
 
+## Browsing
+
+**Browse** on the deck list, or the B key there, finds cards with Anki's own search language, such
+as `deck:BIO230 tag:exam is:due`, and by deck and state. Tapping a card shows its front and back.
+The ⋯ menu edits, flags, marks, suspends, buries, moves, reschedules, resets or deletes it, or
+changes its tags. **Select** does the same to many cards at once. Undo works until the next sync.
+
 ## Offline
 
 Opening a deck saves everything due today in it on that device, with up to 200 MB of pictures
@@ -48,13 +55,19 @@ that day in Anki, and they are never counted twice. An offline answer isn't used
 reviewed later on another device, or was suspended, deleted or moved in or out of a filtered
 deck; the person is told how many.
 
-- Editing, flags, burying, card info and custom study need a connection.
+- Editing, flags, marking, burying and suspending work offline too, while reviewing and browsing,
+  and are sent with the answers. If a field was also changed on another device, that version is
+  kept and the offline text is shown under the deck list. After editing a cloze or a field with
+  special formatting, the card shows the change once it's back online.
+- Browsing offline looks for words in the saved cards, not Anki's search language.
+- Changing decks, tags of many cards, due dates, resetting, deleting, card info and custom study
+  need a connection.
 - Until answers are sent, the device only estimates when cards come back. Estimated intervals
   start with `~`.
 - Cards added or changed on other devices show up after the next visit with a connection.
 - Safari may clear saved data after a week without a visit, unless the site was added to the
-  home screen. Unsent answers and notes would be lost with it.
-- Logging out sends waiting answers and notes, then deletes the saved cards from the device.
+  home screen. Anything not sent yet would be lost with it.
+- Logging out sends waiting answers, notes and changes, then deletes the saved cards from the device.
 - It needs HTTPS (or localhost), because browsers require that for offline sites.
 
 ## Settings
@@ -88,7 +101,7 @@ token. Set `DENKARD_URL=` (empty) to remove the leaderboard for everyone.
 
 ## Doesn't work yet
 
-Searching or browsing cards, adding pictures, formatting buttons, full statistics, deck options,
+Adding pictures, formatting buttons, full statistics, deck options,
 text-to-speech, pictures loaded from other websites, custom scheduling code and add-ons.
 
 ## Good to know

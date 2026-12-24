@@ -127,6 +127,19 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 #add-said{min-height:1.5em;margin:8px 0 0;color:var(--due)}#add-found:empty{display:none}#add-found{margin:0 0 8px}#add-found button{font-weight:400;padding:6px 12px;min-height:38px;overflow-wrap:anywhere}
 #add-waiting h3{font-size:14px;color:var(--dim);font-weight:600;margin:20px 0 4px}#add-list li{display:flex;align-items:center;gap:8px;padding:8px 0}#add-list div{flex:1;min-width:0;overflow-wrap:anywhere}#add-list small{display:block}#add-list button{flex:none;font-weight:400;padding:6px 12px}
 
+/* Browsing */
+.page header{flex-wrap:wrap}#browse{padding-bottom:110px}#browse header{margin-bottom:8px}#browse-select[aria-pressed=true]{background:var(--soft)}
+.trio{display:grid;grid-template-columns:1.3fr 1fr 1fr;gap:8px}.trio select{min-width:0;padding:10px 8px;margin:0;text-overflow:ellipsis}#browse-count{margin:12px 0 6px}
+@media(max-width:560px){.trio{grid-template-columns:1fr 1fr}.trio select:first-child{grid-column:1/-1}}
+#browse-list li{display:flex;align-items:center}#browse-list input{width:20px;height:20px;min-height:20px;flex:none;margin:0 12px 0 2px}
+.found{flex:1;min-width:0;background:none;color:inherit;font-weight:400;text-align:left;border-radius:0;padding:9px 0}.found:hover{background:var(--soft)}.found span,.found small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.found small{color:var(--dim);font-size:14px}
+.found.suspended span{color:var(--dim)}#browse-more{width:100%;margin-top:16px}
+#browse-bar{position:fixed;left:50%;bottom:calc(12px + env(safe-area-inset-bottom));transform:translateX(-50%);width:min(600px,calc(100vw - 24px));display:flex;align-items:center;gap:8px;padding:10px 10px 10px 18px;border-radius:14px;background:var(--button);box-shadow:0 4px 24px rgb(0 0 0/.3);z-index:3}#browse-picked{margin-right:auto}
+#look-card{width:100%;height:min(420px,50dvh);border:1px solid var(--line);border-radius:8px;display:block}#look-about{margin:10px 0 0;overflow-wrap:anywhere}
+.danger{background:var(--bad);color:var(--bg)}
+#stuck{margin-top:20px;border-top:1px solid var(--line);padding-top:12px}#stuck h2{font-size:16px;margin:0}#stuck li{border:0;padding:8px 0}
+@media(hover:none){.found:hover{background:none}}
+
 /* Denkard Games */
 #games{margin-top:20px;border-top:1px solid var(--line);padding-top:12px}#games p{margin:6px 0}#games a{color:inherit}
 #games-head{display:flex;align-items:center;gap:4px;min-height:44px}#games-head h2{font-size:16px;margin:0 auto 0 0}#games-head [aria-pressed=true]{background:var(--soft)}

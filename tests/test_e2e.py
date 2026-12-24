@@ -192,8 +192,10 @@ def main():
             if s.connect_ex(("127.0.0.1", port)) == 0:
                 raise SystemExit(f"Port {port} is in use. Stop what's using it, or set TEST_PORT.")
     denkard = Fake(PORT + 2)
-    procs = {"sync": start_sync(), "web": start_web()}
+    procs = {}
     try:
+        procs["sync"] = start_sync()
+        procs["web"] = start_web()
         desk = Desktop("desk", "sam")
         desk.col.db.execute("update col set crt = crt - 30 * 86400")  # not a brand-new collection
         desk.col.close(); desk.col.reopen()
@@ -319,6 +321,57 @@ def run(procs, desk, denkard):
     check("desktop gets the new notes, in the right deck", desk.col.card_count() == total[1] + 3 and got_.fields == first_["fields"] and sorted(got_.tags) == ["exam", "week2"]
           and desk.col.decks.name(got_.cards()[0].did) == "BIO230", (desk.col.card_count(), total, got_.fields, got_.tags))
     desk.col.remove_notes([got_.id, desk.col.find_notes("pairs with T")[0] if desk.col.find_notes("pairs with T") else desk.col.db.scalar("select id from notes where guid = ?", f"web{2:024x}")]); desk.sync(); web("decks", sync=True)
+
+    # Browsing
+    find = lambda text="", **k: web("browse", text=text, **k)
+    every = find(count=1000)
+    check("browsing lists every card", every["total"] == desk.col.card_count() == len(every["rows"]), (every["total"], desk.col.card_count()))
+    check("it understands Anki's searches", {r["text"] for r in find("deck:BIO230::* question", sort="text")["rows"]} == {f"Lecture question {i}" for i in range(12)}
+          and find("tag:week1")["total"] >= 1 and find(state="new")["total"] == len(desk.col.find_cards("is:new")))
+    check("and the deck and state choices", find(deck=top["Lecture 1"]["id"])["total"] == 12 and find(deck=top["Lecture 1"]["id"], state="new", text="question 3")["total"] == 1)
+    check("a cloze shows its words", any(r["text"].startswith("The ribosome builds") and r["kind"] == "Cloze 1" for r in every["rows"]), [r["text"] for r in every["rows"]])
+    page_ = [r["id"] for i in range(0, every["total"], 5) for r in find(count=5, **{"from": i})["rows"]]
+    check("pages join up", page_ == [r["id"] for r in every["rows"]])
+    bad_ = web.raw("browse", text="(((")
+    check("a search that can't work is explained", bad_.status_code == 400 and bad_.json()["code"] == "search" and "bracket" in bad_.json()["error"], bad_.text)
+    check("odd choices are refused", [web.raw("browse", **k).status_code for k in ({"state": "x"}, {"sort": "n.id; drop"}, {"deck": "1;2"}, {"count": 9999})] == [400, 400, 404, 400])
+    lect = find("Lecture", deck=top["Lecture 1"]["id"], sort="text", ids=True)["ids"]
+    change = lambda action, ids, value=None: web("change", action=action, cards=ids, value=value)["undo"]
+    status = lambda i: next(r for r in find(f"cid:{i}")["rows"])
+    check("many cards change at once", change("suspend-card", lect[:5]) and find(state="suspended")["total"] >= 5 and change("flag", lect[:3], 2) and status(lect[0])["flag"] == 2)
+    check("changing nothing leaves nothing to undo", change("flag", lect[:3], 2) is False and change("suspend-card", lect[:5]) is False and change("tags", lect[:1], {"remove": "no-such"}) is False)
+    web("undo", browse=True); web("undo", browse=True)
+    check("undo takes back whole steps", status(lect[0])["flag"] == 0 and status(lect[0])["state"] == "new", status(lect[0]))
+    check("tags are added and removed in one step", change("tags", lect[:2], {"add": "exam final", "remove": ""}) and find("tag:exam tag:final")["total"] == 2 and web("undo", browse=True) == {} and find("tag:exam")["total"] == 0)
+    change("move", lect[:1], top["BIO230"]["id"]); change("due", lect[1:2], "4"); change("suspend-card", lect[2:3]); change("unsuspend", lect[2:3]); change("bury-card", lect[3:4]); change("unbury", lect[3:4]); change("mark", lect[4:5])
+    n = web("note", card=lect[5], browse=True)
+    check("any note can be edited", web("edit", card=lect[5], browse=True, mod=n["mod"], tags="", fields={"Back": "From the browser"})["undo"] and web("info", card=lect[5], browse=True)["deck"].endswith("Lecture 1"))
+    change("delete", lect[6:7])
+    refused = [web.raw("change", action=a, cards=c, value=v) for a, c, v in (("move", lect[:1], "77"), ("due", lect[:1], "x"), ("explode", lect[:1], None), ("flag", ["1 or 1=1"], 1), ("flag", ["12345"], 1), ("flag", [], 1), ("tags", lect[:1], {"add": " "}))]
+    check("changes that can't work are refused", [r.status_code for r in refused] == [404, 400, 400, 400, 404, 400, 400], [r.text for r in refused])
+    check("a deleted card says so", web.raw("note", card=lect[6], browse=True).status_code == 404)
+    web("decks"); desk.sync(); dc = lambda i: desk.col.get_card(int(i))
+    check("desktop gets all of it", desk.col.decks.name(dc(lect[0]).did) == "BIO230" and dc(lect[1]).ivl == 4 and dc(lect[2]).queue == dc(lect[3]).queue == 0 and dc(lect[4]).note().has_tag("marked")
+          and dc(lect[5]).note()["Back"] == "From the browser" and not desk.col.find_cards(f"cid:{lect[6]}"))
+
+    # Changes made without a connection
+    now_, note_ = int(time.time() * 1000), dc(lect[7]).note()
+    late_ = lambda action, ids, at=now_, value=None: {"at": at, "action": action, "cards": ids, "value": value}
+    edit_ = lambda note, fields, add=(), remove=(): {"at": now_, "action": "edit", "note": str(note), "fields": fields, "add": list(add), "remove": list(remove)}
+    queue_ = [late_("flag", [lect[8]], value=4), late_("mark", [lect[8]]), late_("suspend-card", [lect[9]]), late_("bury-card", [lect[10]], at=now_ - 3 * 86_400_000), late_("flag", ["12345"], value=1),
+              edit_(note_.id, {"Back": [note_["Back"], "Offline edit"]}, add=["trip"])]
+    r1_, r2_ = web("changes", changes=queue_), web("changes", changes=queue_)
+    check("offline changes can be sent twice", r1_ == r2_ and [bool(x) for x in r1_["problems"]] == [False] * 4 + [True, False], r1_)
+    web("decks"); desk.sync()
+    check("desktop gets them, but not an old bury", dc(lect[8]).user_flag() == 4 and dc(lect[8]).note().has_tag("marked") and dc(lect[9]).queue == -1 and dc(lect[10]).queue == 0
+          and dc(lect[7]).note()["Back"] == "Offline edit" and dc(lect[7]).note().tags == ["trip"], dc(lect[7]).note().tags)
+    other_ = dc(lect[7]).note(); other_["Back"] = "Changed on the desktop"; other_.tags = ["trip", "desk"]; desk.col.update_note(other_); desk.sync(); web("decks", sync=True)
+    r_ = web("changes", changes=[edit_(note_.id, {"Back": ["Offline edit", "Mine"]}), edit_(note_.id, {"Front": [other_["Front"], "New front"]}, add=["phone"], remove=["trip"]), edit_(5, {"Front": ["a", "b"]}), edit_(note_.id, {"Front": ["New front", " "]})])["problems"]
+    check("an edit that clashes is refused, and others are merged", "also changed" in r_[0] and r_[1] is None and "deleted" in r_[2] and "empty" in r_[3], r_)
+    web("decks"); desk.sync(); merged = dc(lect[7]).note()
+    check("nothing written elsewhere is lost", (merged["Front"], merged["Back"], sorted(merged.tags)) == ("New front", "Changed on the desktop", ["desk", "phone"]), (merged.fields, merged.tags))
+    check("only some actions are allowed late", web("changes", changes=[late_("delete", [lect[8]])])["problems"][0] and desk.col.find_cards(f"cid:{lect[8]}"))
+    desk.col.sched.unsuspend_cards([int(lect[9])]); desk.sync(); web("decks", sync=True)
 
     # Custom study
     opts = web("custom-options", deck=top["BIO230"]["id"])

@@ -12,6 +12,7 @@
 <script src="/static/games.js" defer></script>
 <script src="/static/settings.js" defer></script>
 <script src="/static/add.js" defer></script>
+<script src="/static/browse.js" defer></script>
 <script src="/static/app.js" defer></script></head>
 <body>
 <div id="backdrop" aria-hidden="true" hidden></div>
@@ -32,7 +33,7 @@
 </main>
 
 <main id="decks" class="page" hidden>
-<header><h1>Decks</h1><button id="add" class="plain" title="Add (A)" aria-haspopup="dialog">Add</button><button id="settings" class="plain" aria-haspopup="dialog">Settings</button><button id="sync" class="plain">Sync</button></header>
+<header><h1>Decks</h1><button id="add" class="plain" title="Add (A)" aria-haspopup="dialog">Add</button><button id="browse-open" class="plain" title="Browse (B)">Browse</button><button id="settings" class="plain" aria-haspopup="dialog">Settings</button><button id="sync" class="plain">Sync</button></header>
 <div class="columns dim" aria-hidden="true"><span></span><span>New</span><span>Learn</span><span>Due</span></div>
 <ul id="deck-list"></ul>
 <p id="no-decks" hidden>No decks yet. Make one in the Anki app and sync.</p>
@@ -45,8 +46,21 @@
 <p id="heat-key" class="dim" aria-hidden="true"><span>Reviews</span><i class="p0"></i><i class="p1"></i><i class="p2"></i><i class="p3"></i><i class="p4"></i><span>Due</span><i class="f1"></i><i class="f2"></i><i class="f3"></i><i class="f4"></i></p>
 <dl id="heat-facts"></dl>
 </section>
+<section id="stuck" hidden><h2>Edits that weren't saved</h2><ul id="stuck-list"></ul></section>
 <div id="offline-line"><p id="saved" class="dim" role="status"></p><button id="offline" class="quiet">Offline copy…</button></div>
 <footer><span class="dim">Logged in as <span id="who"></span></span> <button id="logout" class="plain">Log out</button> <a id="source" hidden>Source code</a></footer>
+</main>
+
+<main id="browse" class="page" hidden>
+<header><h1>Browse</h1><button id="browse-undo" class="plain" disabled>Undo</button><button id="browse-select" class="plain" aria-pressed="false">Select</button><button id="browse-back" class="plain">Decks</button></header>
+<form id="browse-form" role="search"><input id="browse-text" type="search" placeholder="Search cards" aria-label="Search cards" enterkeyhint="search" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false">
+<div class="trio"><select id="browse-deck" aria-label="Deck"></select>
+<select id="browse-state" aria-label="Which cards"><option value="">Any state</option><option value="due">Due</option><option value="new">New</option><option value="learn">Learning</option><option value="review">In review</option><option value="suspended">Suspended</option><option value="buried">Buried</option><option value="flagged">Flagged</option><option value="marked">Marked</option><option value="added">Added this week</option><option value="forgot">Forgotten this week</option></select>
+<select id="browse-sort" aria-label="Order"><option value="new">Newest first</option><option value="old">Oldest first</option><option value="due">Due soonest</option><option value="text">A to Z</option></select></div></form>
+<p id="browse-count" class="dim" role="status"></p>
+<ul id="browse-list"></ul>
+<button id="browse-more" class="quiet" hidden>Show more</button>
+<div id="browse-bar" hidden><span id="browse-picked"></span><button id="browse-all" class="quiet">Select all</button><button id="browse-act" aria-haspopup="dialog">Actions</button></div>
 </main>
 
 <main id="study" hidden>
@@ -112,6 +126,17 @@
 <label for="edit-tags">Tags, separated by spaces</label><input id="edit-tags" autocapitalize="none" autocorrect="off" spellcheck="false">
 <p class="error" role="alert"></p>
 <div class="row"><button type="button" class="quiet close">Cancel</button><button type="submit">Save</button></div></form></dialog>
+
+<dialog id="look-box" class="wide" aria-label="Card"><iframe id="look-card" title="Card preview"></iframe><p id="look-about" class="dim"></p><div class="row"><button type="button" id="look-more" class="quiet" aria-haspopup="dialog">More</button><button type="button" id="look-edit" class="quiet">Edit</button><button type="button" class="close">Close</button></div></dialog>
+
+<dialog id="move-box"><form method="dialog"><h2>Change deck</h2><label for="move-deck">Move to</label><select id="move-deck"></select><p class="error" role="alert"></p>
+<div class="row"><button type="button" class="quiet close">Cancel</button><button type="submit">Move</button></div></form></dialog>
+
+<dialog id="tags-box"><form method="dialog"><h2>Change tags</h2><label for="tags-add">Add these tags</label><input id="tags-add" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"><label for="tags-remove">Remove these tags</label><input id="tags-remove" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false"><p class="dim">Separate tags with spaces.</p><p class="error" role="alert"></p>
+<div class="row"><button type="button" class="quiet close">Cancel</button><button type="submit">Save</button></div></form></dialog>
+
+<dialog id="delete-box"><form method="dialog"><h2>Delete notes?</h2><p id="delete-about"></p><p class="error" role="alert"></p>
+<div class="row"><button type="button" class="quiet close">Cancel</button><button type="submit" class="danger">Delete</button></div></form></dialog>
 
 <dialog id="due-box"><form method="dialog"><h2>Set due date</h2>
 <label for="due-days">Show this card in how many days?</label><input id="due-days" value="1" autocomplete="off" required>

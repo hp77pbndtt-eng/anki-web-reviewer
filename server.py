@@ -18,6 +18,7 @@ import sqlite3
 import sys
 import threading
 import time
+import unicodedata
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
@@ -26,8 +27,8 @@ from urllib.parse import quote, unquote
 
 from anki import scheduler_pb2, sync_pb2
 from anki._backend import RustBackend
-from anki.collection import Collection
-from anki.errors import AnkiException, CustomStudyError, FilteredDeckError, NetworkError, SyncError, SyncErrorKind
+from anki.collection import Collection, SearchNode
+from anki.errors import AnkiException, CustomStudyError, FilteredDeckError, NetworkError, NotFoundError, SearchError, SyncError, SyncErrorKind
 from anki.sound import SoundOrVideoTag
 from flask import Flask, abort, jsonify, make_response, request, send_file, send_from_directory
 
@@ -599,6 +600,8 @@ def render(account: Account, card, states, queue: str, places: Places | None = N
         "autoplay": card.autoplay(),
         "flag": card.user_flag(),
         "marked": card.note().has_tag("marked"),
+        "fields": [list(f) for f in card.note().items()],
+        "tags": card.note().tags,
         "soundsQuestion": sounds("q"),
         "soundsAnswer": sounds("a"),
         "buttons": [plain(s) for s in col.sched.describe_next_states(states)],
@@ -972,7 +975,7 @@ def sizes():
             rows, used, text = picked[amount].values(), set(), 0
             for r in rows:
                 length, media = notes.get(int(r[1]), (0, set()))
-                text += 2 * length + 2500  # both sides, with the note type's template
+                text += 3 * length + 2500  # both sides with the note type's template, and the fields
                 used |= media
             out.append({"amount": amount, "cards": len(rows), "text": text, "media": sum(map(size, used))})
         return {"sizes": out}
@@ -1143,49 +1146,239 @@ def changed(account: Account, undoable: bool = True) -> None:
     account.set_unsynced(account.unsynced + 1)
 
 
+# Actions on cards, shared by reviewing, browsing and changes made without a connection
+# ---------------------------------------------------------------------------
+
+ON_NOTES = ("mark", "unmark", "bury-note", "suspend-note", "delete", "tags")
+WAITS = ("flag", "mark", "unmark", "bury-card", "bury-note", "suspend-card", "suspend-note")  # allowed offline
+
+
+def card_ids(data: dict) -> list[int]:
+    ids = data.get("cards")
+    if not isinstance(ids, list) or not 0 < len(ids) <= 20_000 or not all(isinstance(i, str) and i.isdigit() and len(i) < 19 for i in ids):
+        raise Problem(400, "Bad request.")
+    return [int(i) for i in ids]
+
+
+def apply(col: Collection, action, ids: list[int], value) -> bool:
+    """Runs one action on some cards, or on their notes. Says whether anything changed."""
+    ids = [i for n in range(0, len(ids), 500) for i in col.db.list(f"select id from cards where id in ({','.join(map(str, ids[n:n + 500]))})")]
+    if not ids:
+        raise Problem(404, "That card was deleted on another device.", "gone")
+    notes = list({i for n in range(0, len(ids), 500) for i in col.db.list(f"select nid from cards where id in ({','.join(map(str, ids[n:n + 500]))})")}) if action in ON_NOTES else []
+    sched, before = col.sched, col.mod
+    if action == "flag":
+        col.set_user_flag_for_cards(number({"value": value}, "value", 0, 7), ids)
+    elif action == "mark":
+        col.tags.bulk_add(notes, "marked")
+    elif action == "unmark":
+        col.tags.bulk_remove(notes, "marked")
+    elif action == "bury-card":
+        sched.bury_cards(ids)
+    elif action == "bury-note":
+        sched.bury_notes(notes)
+    elif action == "unbury":
+        sched.unbury_cards(ids)
+    elif action == "suspend-card":
+        sched.suspend_cards(ids)
+    elif action == "suspend-note":
+        sched.suspend_notes(notes)
+    elif action == "unsuspend":
+        sched.unsuspend_cards(ids)
+    elif action == "reset":
+        sched.schedule_cards_as_new(ids, restore_position=True, reset_counts=False)
+    elif action == "due":
+        if not re.fullmatch(r"\d{1,4}(-\d{1,4})?!?", str(value)):
+            raise Problem(400, "Enter a number of days like 3, or a range like 3-7.")
+        sched.set_due_date(ids, str(value))
+    elif action == "move":
+        deck = find_deck(col, {"deck": value})
+        if col.decks.is_filtered(deck):
+            raise Problem(400, "Cards can't be moved into a study deck.")
+        col.set_deck(ids, deck)
+    elif action == "delete":
+        col.remove_notes(notes)
+    elif action == "tags":
+        add, remove = (str((value or {}).get(k, "")).strip() for k in ("add", "remove")) if isinstance(value, dict) else ("", "")
+        if not add and not remove:
+            raise Problem(400, "Type at least one tag.")
+        # Two steps in Anki, joined so that one undo takes back both.
+        step = col.add_custom_undo_entry("Tags")
+        if add:
+            col.tags.bulk_add(notes, add)
+        if remove:
+            col.tags.bulk_remove(notes, remove)
+        col.merge_undo_entries(step)
+        if col.mod == before:
+            col.undo()  # unlike Anki's own steps, a joined one is kept even if it's empty
+            return False
+    else:
+        raise Problem(400, "Bad request.")
+    # Anki keeps no undo step if nothing changed. Counting one would undo something older.
+    return col.mod != before
+
+
 @app.post("/api/act")
 def act():
     """Everything in the More menu that changes the card being studied."""
     data = body()
-    action, value = data.get("action"), data.get("value")
+    action = data.get("action")
 
     def run(account: Account, _row) -> dict:
         col = account.open()
         card = card_on_screen(col, data)
         if not card:
             return {**next_card(account), "changed": True}
-        sched, cid, nid = col.sched, [card.id], [card.nid]
-        if action == "flag":
-            flag = number(data, "value", 0, 7)
-            if flag == card.user_flag():
-                # Anki records no undo step for this, so counting it would undo something older.
-                return {"flag": flag, "marked": card.note().has_tag("marked"), "undo": account.undoable > 0}
-            col.set_user_flag_for_cards(flag, cid)
-        elif action == "mark":
-            (col.tags.bulk_remove if card.note().has_tag("marked") else col.tags.bulk_add)(nid, "marked")
-        elif action == "bury-card":
-            sched.bury_cards(cid)
-        elif action == "bury-note":
-            sched.bury_notes(nid)
-        elif action == "suspend-card":
-            sched.suspend_cards(cid)
-        elif action == "suspend-note":
-            sched.suspend_notes(nid)
-        elif action == "reset":
-            sched.schedule_cards_as_new(cid, restore_position=True, reset_counts=False)
-        elif action == "due":
-            if not re.fullmatch(r"\d{1,4}(-\d{1,4})?!?", str(value)):
-                raise Problem(400, "Enter a number of days like 3, or a range like 3-7.")
-            sched.set_due_date(cid, str(value))
-        else:
-            raise Problem(400, "Bad request.")
-        changed(account)
-        if action in ("flag", "mark"):
+        if apply(col, action, [card.id], data.get("value")):
+            changed(account)
+        if action in ("flag", "mark", "unmark"):
             card = col.get_card(card.id)
-            return {"flag": card.user_flag(), "marked": card.note().has_tag("marked"), "undo": True}
+            return {"flag": card.user_flag(), "marked": card.note().has_tag("marked"), "undo": account.undoable > 0}
         return next_card(account)
 
     return with_account(run)
+
+
+@app.post("/api/change")
+def change():
+    """The same actions on any cards, for the browser."""
+    request.max_content_length = 1024 * 1024
+    data = body()
+    ids = card_ids(data)
+
+    def run(account: Account, _row) -> dict:
+        done = apply(account.open(), data.get("action"), ids, data.get("value"))
+        if done:
+            changed(account)
+        return {"undo": done}
+
+    return with_account(run)
+
+
+def merge_edit(col: Collection, data: dict) -> bool:
+    """An edit made without a connection. Fields that were also changed elsewhere are never overwritten."""
+    fields, tags = data.get("fields"), [data.get(k) for k in ("add", "remove")]
+    if not str(data.get("note", "")).isdigit() or not isinstance(fields, dict) or not all(isinstance(t, list) and all(isinstance(x, str) for x in t) for t in tags) \
+            or not all(isinstance(v, list) and len(v) == 2 and all(isinstance(x, str) for x in v) for v in fields.values()):
+        raise Problem(400, "Bad request.")
+    try:
+        note = col.get_note(int(data["note"]))
+    except NotFoundError as err:
+        raise Problem(404, "This note was deleted on another device.") from err
+    same = lambda a, b: unicodedata.normalize("NFC", a) == unicodedata.normalize("NFC", b)
+    old = (list(note.fields), list(note.tags))
+    for name, (was, new) in fields.items():
+        if name not in note:
+            raise Problem(409, f"The field {name} is no longer there.")
+        if not same(note[name], new):
+            if not same(note[name], was):
+                raise Problem(409, f"{name} was also changed on another device, and that version was kept.")
+            note[name] = new
+    if not note.fields[0].strip():
+        raise Problem(400, "The first field can't be empty.")
+    gone = {t.lower() for t in tags[1]}
+    kept = [t for t in note.tags if t.lower() not in gone]
+    note.tags = kept + [t for t in tags[0] if t.lower() not in {k.lower() for k in kept}]
+    if (list(note.fields), list(note.tags)) == old:
+        return False
+    col.update_note(note)
+    return True
+
+
+@app.post("/api/changes")
+def late_changes():
+    """Changes made without a connection, in order. Each can be sent twice without harm."""
+    request.max_content_length = 8 * 1024 * 1024
+    data = body()
+    wanted = data.get("changes")
+    if not isinstance(wanted, list) or len(wanted) > 100 or not all(isinstance(c, dict) and type(c.get("at")) is int for c in wanted):
+        raise Problem(400, "Bad request.")
+
+    def run(account: Account, _row) -> dict:
+        col, results, done = account.open(), [], 0
+        for c in wanted:
+            try:
+                if c.get("action") == "edit":
+                    done += merge_edit(col, c)
+                elif c.get("action") not in WAITS:
+                    raise Problem(400, "Bad request.")
+                # Burying lasts until the next day, so an older one is over.
+                elif not str(c["action"]).startswith("bury") or c["at"] // 1000 >= col.sched.day_cutoff - DAY:
+                    done += apply(col, c["action"], card_ids(c), c.get("value"))
+                results.append(None)
+            except Problem as err:
+                results.append(err.message)
+            except AnkiException:
+                log.exception("late change for %s", account.user)
+                results.append("Anki couldn't make this change.")
+        if done:
+            account.set_unsynced(account.unsynced + done)
+            account.undoable = 0
+        return {"problems": results}
+
+    return with_account(run)
+
+
+# Browsing
+# ---------------------------------------------------------------------------
+
+STATES = {"": "", "new": "is:new", "learn": "is:learn", "due": "is:due", "review": "is:review -is:learn", "suspended": "is:suspended", "buried": "is:buried",
+          "flagged": "-flag:0", "marked": "tag:marked", "added": "added:7", "forgot": "rated:7:1"}
+SORTS = {"new": "n.id desc, c.ord", "old": "n.id, c.ord", "text": "n.sfld collate nocase, c.ord", "due": None}
+CLOZES = re.compile(r"\{\{c\d+::(.*?)(?:::.*?)?\}\}", re.S)
+
+
+def card_rows(col: Collection, ids: list[int]) -> list[dict]:
+    """What the browser's list shows for some cards, in the order asked for."""
+    found, today, types = {}, col.sched.today, {}
+    sql = ("select c.id, c.nid, c.did, c.ord, c.type, c.queue, case when c.odid then c.odue else c.due end, c.flags, n.mid, n.sfld, n.tags"
+           " from cards c join notes n on n.id = c.nid where c.id in")
+    for n in range(0, len(ids), 500):
+        for cid, nid, did, ord_, kind, queue, due, flags, mid, text, tags in col.db.all(f"{sql} ({','.join(map(str, ids[n:n + 500]))})"):
+            if mid not in types:
+                types[mid] = col.models.get(mid)
+            model = types[mid]
+            name = f"Cloze {ord_ + 1}" if model["type"] == CLOZE else model["tmpls"][ord_]["name"] if len(model["tmpls"]) > 1 else ""
+            state = "suspended" if queue == -1 else "buried" if queue in (-2, -3) else ("new", "learn", "review", "learn")[kind]
+            found[cid] = {"id": str(cid), "note": str(nid), "text": CLOZES.sub(r"\1", str(text)).strip()[:200], "deck": col.decks.name(did), "kind": name,
+                          "state": state, "days": due - today if kind == 2 else None, "flag": flags & 7, "marked": " marked " in tags.lower()}
+    return [found[i] for i in ids if i in found]
+
+
+@app.post("/api/browse")
+def browse():
+    """Cards that match a search, in Anki's own search language."""
+    data = body()
+    state, sort = data.get("state", ""), data.get("sort", "new")
+    if state not in STATES or sort not in SORTS:
+        raise Problem(400, "Bad request.")
+
+    def run(account: Account, _row) -> dict:
+        col = account.open()
+        parts = [SearchNode(parsable_text=t) for t in (str(data.get("text", "")).strip()[:1000], STATES[state]) if t]
+        if data.get("deck"):
+            parts.append(SearchNode(deck=col.decks.name(find_deck(col, data))))
+        try:
+            order = SORTS[sort] or col.get_browser_column("cardDue")
+            ids = list(col.find_cards(col.build_search_string(*parts) if parts else "", order=order))
+        except SearchError as err:
+            raise Problem(400, plain(str(err)).replace("`", "'"), "search") from err
+        if data.get("ids"):
+            return {"ids": [str(i) for i in ids[:20_000]]}
+        start = number({"from": 0, **data}, "from", 0, 10**7)
+        return {"total": len(ids), "rows": card_rows(col, ids[start:start + number({"count": 50, **data}, "count", 1, 1000)])}
+
+    return with_account(run)
+
+
+def chosen_card(col: Collection, data: dict):
+    """The card a box is about: any card from the browser, or else the one being studied."""
+    if not data.get("browse"):
+        return card_on_screen(col, data)
+    try:
+        return col.get_card(int(str(data.get("card"))))
+    except (NotFoundError, ValueError) as err:
+        raise Problem(404, "That card was deleted on another device.", "gone") from err
 
 
 @app.post("/api/note")
@@ -1194,7 +1387,7 @@ def note_fields():
 
     def run(account: Account, _row) -> dict:
         col = account.open()
-        card = card_on_screen(col, data)
+        card = chosen_card(col, data)
         if not card:
             return {**next_card(account), "changed": True}
         note = card.note()
@@ -1213,7 +1406,7 @@ def edit_note():
 
     def run(account: Account, _row) -> dict:
         col = account.open()
-        card = card_on_screen(col, data)
+        card = chosen_card(col, data)
         if not card:
             return {**next_card(account), "changed": True}
         note = card.note()
@@ -1230,7 +1423,7 @@ def edit_note():
         if (list(note.fields), list(note.tags)) != old:
             col.update_note(note)
             changed(account)
-        return next_card(account)
+        return {"undo": list(note.fields) != old[0] or list(note.tags) != old[1]} if data.get("browse") else next_card(account)
 
     return with_account(run)
 
@@ -1256,6 +1449,7 @@ def adding():
         usual = col.defaults_for_adding(current_review_card=None)
         kind = str(usual.notetype_id)
         return {"types": types, "decks": [{"id": str(d.id), "name": d.name} for d in col.decks.all_names_and_ids(include_filtered=False)],
+                "all": [{"id": str(d.id), "name": d.name, "filtered": col.decks.is_filtered(d.id)} for d in col.decks.all_names_and_ids()],
                 "type": kind if any(t["id"] == kind for t in types) else types[0]["id"], "deck": str(usual.deck_id), "tags": col.tags.all()[:5000]}
 
     return with_account(run)
@@ -1325,7 +1519,7 @@ def card_info():
 
     def run(account: Account, _row) -> dict:
         col = account.open()
-        card = card_on_screen(col, data)
+        card = chosen_card(col, data)
         if not card:
             return {**next_card(account), "changed": True}
         x = col.card_stats_data(card.id)
@@ -1427,7 +1621,7 @@ def deck_action():
 
 @app.post("/api/undo")
 def undo():
-    body()
+    data = body()
 
     def run(account: Account, _row) -> dict:
         col = account.open()
@@ -1437,7 +1631,7 @@ def undo():
         account.undoable -= 1
         account.last_nonce = ""
         account.set_unsynced(max(account.unsynced - 1, 1))
-        return next_card(account)
+        return {} if data.get("browse") else next_card(account)
 
     return with_account(run)
 
@@ -1490,7 +1684,7 @@ def build_frame() -> bytes:
 
 
 FRAME = build_frame()
-SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "add.js", "manifest.webmanifest", "icon.png")
+SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "add.js", "browse.js", "manifest.webmanifest", "icon.png")
 VERSION = hashlib.sha256(FRAME + b"".join((HERE / "static" / n).read_bytes() for n in (*SHELL, "index.html", "sw.js"))).hexdigest()[:12]
 INDEX = re.sub(r'(/static/[\w.]+)"', rf'\1?v={VERSION}"', (HERE / "static" / "index.html").read_text("utf-8")).encode()
 WORKER = (HERE / "static" / "sw.js").read_text("utf-8").replace("[[VERSION]]", VERSION).replace(

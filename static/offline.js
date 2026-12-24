@@ -18,13 +18,14 @@ const offline = (() => {
 
   // Storage
   const opened = new Promise((resolve, reject) => {
-    const req = indexedDB.open("reviews", 3);
+    const req = indexedDB.open("reviews", 4);
     req.onupgradeneeded = (e) => {
       const db = req.result;
       if (e.oldVersion === 1) { db.deleteObjectStore("decks"); db.deleteObjectStore("cards"); } // unsent answers stay
       if (e.oldVersion < 1) for (const [name, key] of [["answers", "at"], ["meta", "key"]]) db.createObjectStore(name, { keyPath: key });
       if (e.oldVersion < 2) for (const name of ["decks", "cards", "places", "files"]) db.createObjectStore(name, { keyPath: "id" });
-      db.createObjectStore("notes", { keyPath: "id" }); // added here, not sent yet
+      if (e.oldVersion < 3) db.createObjectStore("notes", { keyPath: "id" }); // added here, not sent yet
+      db.createObjectStore("changes", { keyPath: "at" }); // edits, flags and so on, not sent yet
     };
     req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); };
     req.onblocked = () => reject(new Error("an older version of this site is open in another tab"));
@@ -50,7 +51,8 @@ const offline = (() => {
   // Decks, places and file lists are small, so they're also kept in memory. Cards aren't.
   let memory = null;
   const others = globalThis.BroadcastChannel ? new BroadcastChannel("saved") : null;
-  if (others) others.onmessage = () => { memory = null; };
+  let index = null; // the saved cards' words, for searching them
+  if (others) others.onmessage = () => { memory = index = null; };
   const load = () => {
     if (!memory) {
       const loading = Promise.all(["decks", "places", "files"].map(all)).then((lists) => lists.map((l) => new Map(l.map((x) => [x.id, x]))));
@@ -62,6 +64,7 @@ const offline = (() => {
   // Writes { store: { put: [...], delete: [...] } } at once, here and in memory.
   async function write(changes) {
     const kept = await load(), names = Object.keys(changes);
+    if (changes.cards) index = null;
     await tx(names, "readwrite", (...stores) => {
       stores.forEach((s, i) => {
         const c = changes[names[i]];
@@ -154,7 +157,7 @@ const offline = (() => {
 
   // Saving decks. A half-finished copy can already be used, and the next save carries on from there.
   async function saveNow(id, media, { used, amount, files: withMedia, chosen, force, progress } = {}) {
-    if ((await waiting()).length) return;
+    if ((await waiting()).length || (await changes()).some((c) => !c.problem)) return;
     recent.clear();
     const [decks, places, files] = await load(), before = decks.get(id);
     const moved = before?.cards.some((c) => { const p = places.get(c); return !p || p.moved || p.hidden >= 0; });
@@ -367,9 +370,53 @@ const offline = (() => {
     const step = undoable.pop();
     if (!step) return null;
     done = step.done;
-    await write({ answers: { delete: [step.at] }, places: { put: step.places }, meta: { put: [{ key: "done", value: done }] } });
+    await write({ answers: { delete: [step.at] }, changes: { delete: [step.at] }, places: { put: step.places }, cards: { put: step.cards ?? [] }, meta: { put: [{ key: "done", value: done }] } });
     return step.id;
   }
+
+  // Changes to cards without a connection. They show here at once and are sent later.
+  const CHANGES = ["flag", "mark", "unmark", "bury-card", "bury-note", "suspend-card", "suspend-note"];
+  const can = (action) => CHANGES.includes(action);
+  const dayFor = (decks, p) => { const d = cover([decks], p.deck); return d ? dayOf(d) : 0; };
+  const cardsOf = async (ids) => (await Promise.all(ids.map((id) => get("cards", id)))).filter(Boolean);
+
+  async function change(ids, action, value) {
+    await doneReady;
+    const [decks, places] = await load(), at = clock(), named = new Set(ids);
+    const chosen = ids.map((id) => places.get(id)).filter(Boolean), notes = new Set(chosen.map((p) => p.note));
+    const were = action === "mark" || action === "unmark" || action.endsWith("-note") ? [...places.values()].filter((p) => notes.has(p.note) || named.has(p.id)) : chosen;
+    const changed = { changes: { put: [{ at, action, cards: ids, value, user }] } }, step = { at, id: ids[0], places: [], cards: [], done };
+    if (action === "flag" || action.endsWith("mark")) {
+      step.cards = await cardsOf([...new Set([...ids, ...were.map((p) => p.id)])]);
+      changed.cards = { put: step.cards.map((c) => (action === "flag" ? { ...c, flag: value } : { ...c, marked: action === "mark" })) };
+    } else {
+      step.places = were;
+      changed.places = action.startsWith("bury") ? { put: were.map((p) => ({ ...p, hidden: dayFor(decks, p) })) } : { delete: were.map((p) => p.id) };
+    }
+    await write(changed);
+    undoable.push(step);
+  }
+
+  // Only what was changed is sent, with what was there before, so an edit made elsewhere is noticed.
+  async function edit(id, fields, tags) {
+    await doneReady;
+    const card = await get("cards", id), [, places] = await load(), at = clock();
+    const was = Object.fromEntries(card.fields), lower = (list) => new Set(list.map((t) => t.toLowerCase()));
+    const add = tags.filter((t) => !lower(card.tags).has(t.toLowerCase())), remove = card.tags.filter((t) => !lower(tags).has(t.toLowerCase()));
+    const sent = Object.fromEntries(Object.entries(fields).filter(([name, v]) => v !== was[name]).map(([name, v]) => [name, [was[name], v]]));
+    if (!Object.keys(sent).length && !add.length && !remove.length) return true;
+    const cards = await cardsOf([...new Set([id, ...[...places.values()].filter((p) => p.note === card.note).map((p) => p.id)])]);
+    // Puts the new text in place of the old where a field stands on its own in the card. Elsewhere,
+    // such as in a cloze, only Anki can draw the card again.
+    const redraw = (html) => Object.values(sent).reduce((text, [old, now]) => (old.trim().length < 2 ? text
+      : text.split(old).reduce((a, b) => a + (/(^|>|\n)\s*$/.test(a) && /^\s*(<|\n|$)/.test(b) ? now : old) + b)), html);
+    const now = cards.map((c) => ({ ...c, fields: c.fields.map(([name, v]) => [name, sent[name]?.[1] ?? v]), tags, marked: lower(tags).has("marked"), question: redraw(c.question), answer: redraw(c.answer) }));
+    await write({ changes: { put: [{ at, action: "edit", note: card.note, fields: sent, add, remove, user }] }, cards: { put: now } });
+    undoable.push({ at, id, places: [], cards, done });
+    return !Object.keys(sent).length || now.some((c, i) => c.question !== cards[i].question || c.answer !== cards[i].answer);
+  }
+  // Undo stops at the deck or list that's being used.
+  const seal = () => { undoable = []; };
 
   // The same shape as the server's reply, for showCard(). `first` is a card to show again after undo.
   async function next(id, first) {
@@ -439,6 +486,24 @@ const offline = (() => {
     return refused;
   }
 
+  const changes = async () => (await all("changes").catch(() => [])).filter((c) => c.user === user);
+  const dropChange = (at) => tx("changes", "readwrite", (s) => s.delete(at));
+
+  // An edit the server refuses stays here with the reason. Other actions have nothing to lose.
+  async function sendChanges() {
+    let refused = 0, sent = 0;
+    for (let batch; (batch = (await changes()).filter((c) => !c.problem).slice(0, 10)).length; ) {
+      const { problems } = await api("changes", { changes: batch.map(({ user, ...c }) => c) });
+      const stuck = batch.flatMap((c, i) => (problems[i] && c.action === "edit" ? [{ ...c, problem: problems[i] }] : []));
+      await tx("changes", "readwrite", (s) => { for (const c of batch) s.delete(c.at); for (const c of stuck) s.put(c); });
+      const times = new Set(batch.map((c) => c.at));
+      undoable = undoable.filter((u) => !times.has(u.at));
+      refused += stuck.length;
+      sent += batch.length;
+    }
+    return { refused, sent };
+  }
+
   let sending = null;
   function flush() {
     sending ??= (async () => {
@@ -451,8 +516,9 @@ const offline = (() => {
         skipped += reply.skipped;
         kept += reply.kept;
       }
-      if (kept || skipped) for (const id of (await load())[0].keys()) stale.add(id);
-      return { kept, skipped, refused: await sendNotes() };
+      const changed = await sendChanges();
+      if (kept || skipped || changed.sent) for (const id of (await load())[0].keys()) stale.add(id);
+      return { kept, skipped, refused: await sendNotes(), stuck: changed.refused };
     })().finally(() => { sending = null; });
     return sending;
   }
@@ -472,10 +538,48 @@ const offline = (() => {
     choice = null;
     done = { day: -1, decks: {} };
     await tx(["decks", "cards", "places", "files", "meta"], "readwrite", (...stores) => { for (const s of stores) s.clear(); });
-    memory = null;
+    memory = index = null;
     others?.postMessage("changed");
     await caches.delete(MEDIA);
   }
+
+  // Looking through the saved cards without a connection.
+  const plainText = (html) => {
+    const files = [...html.matchAll(/<img[^>]*src="([^"]*)"/gi)].map((m) => m[1]);
+    const text = html.replace(/\{\{c\d+::(.*?)(?:::.*?)?\}\}/gs, "$1").replace(/<style.*?<\/style>|<[^>]*>|\[sound:[^\]]*\]/gis, " ");
+    return (/&/.test(text) ? new DOMParser().parseFromString(text.replace(/</g, "&lt;"), "text/html").body.textContent : text).replace(/\s+/g, " ").trim() || files.join(" ");
+  };
+  async function words() {
+    if (index) return index;
+    const db = await opened, found = new Map();
+    await new Promise((resolve, reject) => {
+      const req = db.transaction("cards").objectStore("cards").openCursor();
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const at = req.result;
+        if (!at) return resolve();
+        const c = at.value, fields = (c.fields ?? []).map((f) => plainText(f[1]));
+        found.set(c.id, { text: fields[0] ?? "", all: `${fields.join(" ")} ${(c.tags ?? []).join(" ")}`.toLowerCase(), flag: c.flag, marked: c.marked });
+        at.continue();
+      };
+    });
+    return (index = found);
+  }
+  async function search({ text, deck, state, sort }) {
+    const [decks, places] = await load(), cards = await words(), wanted = text.toLowerCase().split(/\s+/).filter(Boolean), names = new Map();
+    for (const saved of decks.values()) for (const d of saved.decks) names.set(d.id, d.name);
+    const inside = deck && names.get(deck), rows = [];
+    for (const p of places.values()) {
+      const c = cards.get(p.id), name = names.get(p.deck) ?? "", today = dayFor(decks, p);
+      if (!c || (inside && name !== inside && !name.startsWith(`${inside}::`)) || !wanted.every((w) => c.all.includes(w))) continue;
+      const row = { id: p.id, note: p.note, text: c.text.slice(0, 200), deck: name, kind: "", state: p.hidden === today ? "buried" : p.queue, days: p.queue === "review" ? p.day - today : null, flag: c.flag, marked: c.marked };
+      if (!state || state === row.state || (state === "due" && row.state === "review" && row.days <= 0) || (state === "flagged" && row.flag) || (state === "marked" && row.marked)) rows.push(row);
+    }
+    const day = (r) => r.days ?? (r.state === "learn" ? -1e6 : 1e6);
+    const by = { new: (a, b) => b.note - a.note, old: (a, b) => a.note - b.note, text: (a, b) => a.text.localeCompare(b.text), due: (a, b) => day(a) - day(b) }[sort];
+    return { total: rows.length, rows: rows.sort((a, b) => by(a, b) || a.id - b.id), decks: [...names].map(([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)) };
+  }
+  const card = async (id) => { const c = await get("cards", id); return c ? { ...c, local: true, blobs: await blobs(c) } : null; };
 
   // What's saved, for the page to describe.
   const about = async () => {
@@ -490,7 +594,7 @@ const offline = (() => {
   const forget = quiet((key) => tx("meta", "readwrite", (s) => s.delete(`kept-${key}`)));
 
   return {
-    ready, clock, setClock, save, keep, keepAll, refresh, note, adopt, answer, undo, next, compare, flush, waiting, notes, addNote, dropNote, has, about, remember, recall, forget,
+    ready, clock, setClock, save, keep, keepAll, refresh, note, adopt, answer, undo, next, compare, flush, waiting, notes, addNote, dropNote, changes, dropChange, can, change, edit, seal, search, card, has, about, remember, recall, forget,
     list: async () => list().catch(() => []), remove: quiet(remove), removeAll: quiet(removeAll), stale: (id) => stale.add(id), setUser: quiet(setUser), wipe: quiet(wipe),
   };
 })();

@@ -16,7 +16,7 @@ class ApiError extends Error {
 }
 
 const NO_CONNECTION = "Can't connect right now. Check your connection and try again.";
-const QUICK = ["study", "answer", "compare", "undo", "act", "adding", "add", "add-check"]; // give up on these soon, to go on offline
+const QUICK = ["study", "answer", "compare", "undo", "act", "adding", "add", "add-check", "browse", "change", "note", "edit"]; // give up on these soon, to go on offline
 
 async function api(path, data = {}) {
   let res, reply;
@@ -48,9 +48,10 @@ async function reachable() {
 }
 
 async function sendWaiting() {
-  const { skipped, refused } = await offline.flush();
+  const { skipped, refused, stuck } = await offline.flush();
   adding.showWaiting();
   if (refused) held = `${refused === 1 ? "A note you added offline wasn't" : `${refused} notes you added offline weren't`} accepted. Press Add to see why.`;
+  if (stuck) held = `${held ? `${held} ` : ""}${stuck === 1 ? "An offline edit wasn't" : `${stuck} offline edits weren't`} saved. Your text is under the deck list.`;
   if (skipped) {
     held = `${held ? `${held} ` : ""}${skipped} offline ${skipped === 1 ? "review wasn't" : "reviews weren't"} used, because ${skipped === 1 ? "that card was" : "those cards were"} reviewed later, suspended or removed on another device.`;
   }
@@ -63,8 +64,10 @@ async function look() {
   try {
     if (await reachable()) {
       await sendWaiting();
+      if (!media) ({ media } = await api("decks")); // the page was opened offline
       away = false;
-      if (!$("decks").hidden || (!$("study").hidden && !now)) await once($("decks").hidden ? () => enter(deck.id) : () => openDecks());
+      if (!$("browse").hidden) await browser.refresh();
+      else if (!$("decks").hidden || (!$("study").hidden && !now)) await once($("decks").hidden ? () => enter(deck.id) : () => openDecks());
       else {
         $("undo").disabled = true; // those answers have been sent
         notice("You're back online.");
@@ -87,7 +90,7 @@ function notice(text) {
 }
 
 function view(name) {
-  for (const id of ["login", "decks", "study"]) $(id).hidden = id !== name;
+  for (const id of ["login", "decks", "browse", "study"]) $(id).hidden = id !== name;
   if (name !== "study") { $("toast").textContent = ""; side = "none"; now = null; send({ type: "clear" }); }
 }
 
@@ -130,7 +133,8 @@ async function openDecks(sync = false) {
     if (err.code !== "offline" || !saved.length) throw err;
     away = true;
     const n = (await offline.waiting()).length, m = (await offline.notes()).length;
-    const waiting = [n && `${n} ${n === 1 ? "review" : "reviews"}`, m && `${m} new ${m === 1 ? "note" : "notes"}`].filter(Boolean).join(" and ");
+    const k = (await offline.changes()).filter((c) => !c.problem).length;
+    const waiting = [n && `${n} ${n === 1 ? "review" : "reviews"}`, m && `${m} new ${m === 1 ? "note" : "notes"}`, k && `${k} ${k === 1 ? "change" : "changes"}`].filter(Boolean).join(", ");
     showDecks({ decks: saved, today: "", local: true });
     extras();
     notice(`You're offline. These decks are saved on this device.${waiting ? ` ${waiting} will be sent when you're back online.` : ""}`);
@@ -141,7 +145,28 @@ const AMOUNTS = new Map([["today", "Due today"], ["3", "Next 3 days"], ["7", "Ne
 const bytes = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : n < 1e9 ? `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB` : `${(n / 1e9).toFixed(1)} GB`);
 let progress = "";
 
+// Offline edits that clashed with one made elsewhere. The text stays until it's deleted here.
+async function showStuck() {
+  const list = (await offline.changes()).filter((c) => c.problem);
+  $("stuck").hidden = !list.length;
+  $("stuck-list").replaceChildren(...list.map((c) => {
+    const li = document.createElement("li"), drop = Object.assign(document.createElement("button"), { type: "button", className: "quiet", textContent: "Delete my version" });
+    li.append(Object.assign(document.createElement("p"), { className: "error", textContent: c.problem }));
+    for (const [name, [, text]] of Object.entries(c.fields)) {
+      li.append(Object.assign(document.createElement("label"), { textContent: `Your ${name}` }), Object.assign(document.createElement("textarea"), { readOnly: true, value: text.replace(/<br\s*\/?>/gi, "\n") }));
+    }
+    drop.addEventListener("click", async () => {
+      if (drop.textContent !== "Really delete?") { drop.textContent = "Really delete?"; return; }
+      await offline.dropChange(c.at);
+      showStuck();
+    });
+    li.append(drop);
+    return li;
+  }));
+}
+
 async function showSaved() {
+  showStuck();
   $("offline").hidden = away;
   if (away) return;
   const { choice, decks } = await offline.about(), what = (d) => AMOUNTS.get(String(d.amount)).toLowerCase();
@@ -238,6 +263,7 @@ const askTyped = () => new Promise((resolve) => {
 
 // Study
 async function openStudy(id) {
+  offline.seal();
   await enter(id);
   if (!away) offline.save(id, media, { used: true });
 }
@@ -270,6 +296,16 @@ function outdated() {
   resave = setTimeout(async () => { if (!away && (await offline.has(id))) offline.save(id, media); }, 3000);
 }
 const online = () => { if (away || now?.local) throw new ApiError(away ? "That needs a connection." : "You're back online. Answer this card first, then try again."); };
+// Tries a change on the server, or makes it on this device if the connection is gone.
+async function either(there, here, saved) {
+  if (!away) {
+    try { return await there(); } catch (err) {
+      if (err.code !== "offline" || !(await saved())) throw err;
+      away = true;
+    }
+  }
+  return here();
+}
 
 function showCard(data) {
   deck = data.deck;
@@ -382,6 +418,7 @@ for (const id of ["back", "done-back"]) $(id).addEventListener("click", () => on
 $("sync").addEventListener("click", () => once(() => openDecks(true)));
 $("settings").addEventListener("click", () => settings.open(leaderboard));
 $("add").addEventListener("click", () => once(() => adding.open()));
+$("browse-open").addEventListener("click", () => once(() => browser.open()));
 addEventListener("keydown", (e) => {
   if (isUndo(e) && !$("study").hidden && !document.querySelector("dialog[open]")) {
     e.preventDefault();
@@ -396,6 +433,7 @@ addEventListener("keydown", (e) => {
   }
   if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
   if (e.key === "a" && !$("decks").hidden) { e.preventDefault(); once(() => adding.open()); return; }
+  if (e.key === "b" && !$("decks").hidden) { e.preventDefault(); once(() => browser.open()); return; }
   if ($("study").hidden) return;
   // Let Space and Enter press a button that has keyboard focus.
   if ((e.key === " " || e.key === "Enter") && e.target.closest?.("button")) return;
@@ -421,8 +459,21 @@ function showMarks(flagged = 0, marked = false) {
 // Changes the card on screen. Everything here can be undone.
 const act = (action, value, done) => once(async () => {
   if (!now) return;
-  online();
-  const data = await api("act", { card: now.id, action, value });
+  if (action === "mark" && now.marked) action = "unmark";
+  let data = null;
+  if (!offline.can(action)) online();
+  if (!now.local) data = await either(() => api("act", { card: now.id, action, value }), () => null, () => offline.can(action) && offline.has(deck.id));
+  if (!data) {
+    await offline.change([now.id], action, value);
+    if (action === "flag" || action.endsWith("mark")) {
+      showMarks(action === "flag" ? value : now.flag, action === "flag" ? now.marked : action === "mark");
+      $("undo").disabled = false;
+    } else {
+      showCard(await offline.next(deck.id));
+      toast(`${done}. Undo brings it back.`);
+    }
+    return;
+  }
   outdated();
   if ("card" in data) {
     showCard(data);
@@ -442,9 +493,14 @@ const MENU = [
   { name: "Bury note", key: "=", run: () => act("bury-note", null, "Note hidden until tomorrow") },
   { name: "Suspend card", key: "@", run: () => act("suspend-card", null, "Card suspended") },
   { name: "Suspend note", key: "!", run: () => act("suspend-note", null, "Note suspended") },
-  { name: "Set due date…", run: () => openBox("due-box") },
+  { name: "Set due date…", run: () => openDue(async (value) => {
+    online();
+    showCard(await api("act", { card: now.id, action: "due", value }));
+    outdated();
+    toast("Due date set. Undo brings it back.");
+  }) },
   { name: "Reset card", run: () => act("reset", null, "Card reset to new") },
-  { name: "Card info", key: "i", run: () => openInfo() },
+  { name: "Card info", key: "i", run: () => { online(); openInfo(now.id); } },
 ];
 
 function item(name, hint, run, box) {
@@ -479,7 +535,7 @@ function deckMenu(d) {
   $("deck-menu-name").textContent = d.name;
   $("deck-items").replaceChildren(...(d.filtered
     ? [item("Rebuild", "", run("rebuild"), box), item("Empty", "", run("empty"), box), item("Delete (cards go back to their decks)", "", run("delete"), box)]
-    : [item("Add cards…", "", () => once(() => adding.open(d.id)), box), item("Custom study", "", () => openCustom(d.id), box), item("Unbury cards", "", run("unbury"), box)]));
+    : [item("Browse cards", "", () => once(() => browser.open(d.id)), box), item("Add cards…", "", () => once(() => adding.open(d.id)), box), item("Custom study", "", () => openCustom(d.id), box), item("Unbury cards", "", run("unbury"), box)]));
   $("deck-items").append(item("Offline copy…", "", () => openOffline(d), box));
   box.showModal();
 }
@@ -586,12 +642,23 @@ for (const b of document.querySelectorAll("dialog .close")) b.addEventListener("
 for (const id of ["menu", "deck-menu"]) $(id).addEventListener("click", (e) => { if (e.target === $(id)) $(id).close(); });
 
 let editing = null;
-const openEdit = () => once(async () => {
-  if (!now) return;
-  online();
-  const data = await api("note", { card: now.id });
-  if (data.changed) return showCard(data);
-  editing = { ...data, card: now.id };
+const openEdit = () => now && editCard(now.id, now.local ? now : null, async (result, shows) => {
+  if (result) showCard(result);
+  else showCard(await offline.next(deck.id, now.id));
+  outdated();
+  toast(shows ? "Saved" : "Saved. This card shows the change once you're back online.");
+});
+// Edits any card's note. `local` is its saved copy, if that's what is on screen.
+const editCard = (id, local, done, browse = false) => once(async () => {
+  let data = null;
+  if (!local) data = await either(() => api("note", { card: id, browse }), () => null, () => offline.card(id));
+  if (data?.changed) return showCard(data);
+  if (!data) {
+    const card = await offline.card(id);
+    if (!card?.fields) throw new ApiError("That needs a connection.");
+    data = { local: true, tags: card.tags.join(" "), fields: card.fields.map(([name, value]) => ({ name, value })) };
+  }
+  editing = { ...data, card: id, done, browse };
   $("edit-fields").replaceChildren(...data.fields.flatMap((f, i) => {
     const label = Object.assign(document.createElement("label"), { htmlFor: `field-${i}`, textContent: f.name });
     const box = Object.assign(document.createElement("textarea"), { id: `field-${i}`, rows: 2 });
@@ -610,20 +677,21 @@ submit("edit-box", async () => {
     if (value !== f.shown) fields[f.name] = f.breaks ? value.replace(/\n/g, "<br>") : value;
   });
   if (!Object.keys(fields).length && $("edit-tags").value === editing.tags) return;
-  showCard(await api("edit", { card: editing.card, mod: editing.mod, fields, tags: $("edit-tags").value }));
-  outdated();
-  toast("Saved");
+  const { card, mod, browse, done } = editing, tags = $("edit-tags").value;
+  if (JSON.stringify(fields).length > 200_000) throw new ApiError("That's too long for one note.");
+  const first = editing.fields[0];
+  if (!(fields[first.name] ?? first.value).trim()) throw new ApiError("The first field can't be empty.");
+  let shows = true, result = null;
+  if (!editing.local) result = await either(() => api("edit", { card, mod, fields, tags, browse }), () => null, () => offline.card(card));
+  if (!result) shows = await offline.edit(card, fields, [...new Set(tags.split(/\s+/).filter(Boolean))]);
+  await done(result, shows);
 });
-submit("due-box", async () => {
-  showCard(await api("act", { card: now.id, action: "due", value: $("due-days").value.trim() }));
-  outdated();
-  toast("Due date set. Undo brings it back.");
-});
+let setDue = null;
+const openDue = (fn) => { setDue = fn; openBox("due-box"); };
+submit("due-box", () => setDue($("due-days").value.trim()));
 
-const openInfo = () => once(async () => {
-  if (!now) return;
-  online();
-  const x = await api("info", { card: now.id });
+const openInfo = (id, browse = false) => once(async () => {
+  const x = await api("info", { card: id, browse });
   if (x.changed) return showCard(x);
   const date = (t) => new Date(t * 1000).toLocaleDateString(undefined, { dateStyle: "medium" });
   const span = (secs) => (secs >= 86400 ? `${+(secs / 86400).toFixed(1)} days` : secs >= 3600 ? `${+(secs / 3600).toFixed(1)} hours` : `${Math.round(secs / 60)} min`);
@@ -692,6 +760,8 @@ $("done-unbury").addEventListener("click", () => once(async () => {
   showCard(await api("study", { deck: deck.id }));
 }));
 
+browser.start();
+
 // Log in and out
 $("login-form").addEventListener("submit", (e) => {
   e.preventDefault();
@@ -716,6 +786,7 @@ $("login-form").addEventListener("submit", (e) => {
 $("logout").addEventListener("click", () => once(async () => {
   await sendWaiting(); // if this fails, stay logged in and keep the reviews
   if ((await offline.notes()).length) throw new ApiError("Some notes you added haven't reached the server. Press Add to fix or delete them, then log out.");
+  if ((await offline.changes()).length) throw new ApiError("Some offline edits couldn't be saved. Copy or delete them under the deck list, then log out.");
   await api("logout");
   await offline.wipe();
   settings.reset();
