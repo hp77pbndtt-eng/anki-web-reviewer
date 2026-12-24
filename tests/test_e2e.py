@@ -322,6 +322,27 @@ def run(procs, desk, denkard):
           and desk.col.decks.name(got_.cards()[0].did) == "BIO230", (desk.col.card_count(), total, got_.fields, got_.tags))
     desk.col.remove_notes([got_.id, desk.col.find_notes("pairs with T")[0] if desk.col.find_notes("pairs with T") else desk.col.db.scalar("select id from notes where guid = ?", f"web{2:024x}")]); desk.sync(); web("decks", sync=True)
 
+    # Pictures
+    import base64, hashlib
+    img = png(40, 30, (200, 30, 90)); pname = f"paste-{hashlib.sha1(img).hexdigest()}.png"; b64 = lambda b: base64.b64encode(b).decode()
+    files_ = lambda: {f.name for f in (WORK / "srv/sam/media").iterdir()}
+    was_ = files_()
+    check("a picture reaches the sync server, and only that", [web("picture", name=pname, data=b64(img)), web("picture", name=pname, data=b64(img))] == [{"ok": True}] * 2 and files_() - was_ == {pname}, files_() - was_)
+    evil = b"<svg onload=alert(1)>"
+    refused = [web.raw("picture", name=n, data=d).status_code for n, d in ((pname, b64(img + b"x")), ("cell diagram é.png", b64(img)), ("../../x.png", b64(img)),
+               (f"paste-{hashlib.sha1(evil).hexdigest()}.png", b64(evil)), (f"paste-{hashlib.sha1(evil).hexdigest()}.svg", b64(evil)), (pname, "%%%"))]
+    check("other files and names are refused", refused == [400] * 6 and Web().raw("picture", name=pname, data=b64(img)).status_code == 401, refused)
+    web("add", **new(10, "Basic", [f'With a picture<br><img src="{pname}">', "x"]))
+    got_ = web("cards", ids=[r["id"] for r in web("browse", text='"With a picture*"')["rows"]] or [web("browse", text=pname)["rows"][0]["id"]])["cards"][0]
+    check("the card knows its picture", [f[0] for f in got_["files"]] == [pname] and not got_["missing"], got_["files"])
+    web("decks"); desk.sync()
+    check("desktop gets the picture", (Path(desk.col.media.dir()) / pname).read_bytes() == img)
+    mine = desk.col.media.write_data("from desktop.png", png(5, 5, (1, 2, 3))); desk.sync()
+    check("and still sends its own", mine in files_())
+    r = requests.get(WEB + "/editor"); csp = r.headers["Content-Security-Policy"]
+    check("the editor is sealed", "sandbox allow-scripts;" in csp and "script-src 'sha256-" in csp and "connect-src" not in csp and "default-src 'none'" in csp, csp)
+    web("change", action="delete", cards=[got_["id"]]); web("decks"); desk.sync()
+
     # Browsing
     find = lambda text="", **k: web("browse", text=text, **k)
     every = find(count=1000)

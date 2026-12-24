@@ -11,6 +11,7 @@
 <script src="/static/heatmap.js" defer></script>
 <script src="/static/games.js" defer></script>
 <script src="/static/settings.js" defer></script>
+<script src="/static/editor.js" defer></script>
 <script src="/static/add.js" defer></script>
 <script src="/static/browse.js" defer></script>
 <script src="/static/app.js" defer></script></head>
@@ -65,7 +66,7 @@
 
 <main id="study" hidden>
 <header><button id="back" class="plain">Decks</button><button id="undo" class="plain" title="Undo (Ctrl+Z or ⌘Z)">Undo</button><button id="more-top" class="plain touch-only" aria-haspopup="dialog">More</button><span id="status"></span></header>
-<iframe id="card" title="Card" allow="autoplay"></iframe>
+<iframe id="card" name="card" title="Card" allow="autoplay"></iframe>
 <section id="done" hidden><h1>Finished for now</h1><p id="done-text">There are no more cards due in this deck right now.</p><p id="done-note" class="dim"></p><div class="row"><button id="done-custom" class="quiet">Custom study</button><button id="done-unbury" class="quiet" hidden>Unbury cards</button><button id="done-back">Back to decks</button></div></section>
 <div id="controls">
 <button id="edit" class="corner" title="Edit (E)">Edit</button>
@@ -110,9 +111,8 @@
 
 <dialog id="add-box" class="wide"><form method="dialog" novalidate><h2>Add cards</h2>
 <div class="pair"><div><label for="add-type">Note type</label><select id="add-type"></select></div><div><label for="add-deck">Deck</label><select id="add-deck"></select></div></div>
-<div id="add-fields"></div>
+<iframe id="add-editor" name="add-editor" class="editor" title="Fields"></iframe>
 <p id="add-same" class="dim" role="status" hidden>Another note already has the same first field.</p>
-<button type="button" id="add-cloze" class="quiet" title="Ctrl+Shift+C or ⌘⇧C. Hold Alt to use the last number again.">Make cloze</button>
 <label for="add-tags">Tags, separated by spaces</label><input id="add-tags" autocapitalize="none" autocorrect="off" autocomplete="off" spellcheck="false">
 <div id="add-found" class="buttons"></div>
 <p class="error" role="alert"></p>
@@ -121,13 +121,12 @@
 <section id="add-waiting" hidden><h3>Not added yet</h3><ul id="add-list"></ul></section></form></dialog>
 
 <dialog id="edit-box" class="wide"><form method="dialog"><h2>Edit note</h2>
-<p class="dim">Formatting shows as HTML codes, such as &lt;b&gt;bold&lt;/b&gt;.</p>
-<div id="edit-fields"></div>
+<iframe id="edit-editor" name="edit-editor" class="editor" title="Fields"></iframe>
 <label for="edit-tags">Tags, separated by spaces</label><input id="edit-tags" autocapitalize="none" autocorrect="off" spellcheck="false">
 <p class="error" role="alert"></p>
 <div class="row"><button type="button" class="quiet close">Cancel</button><button type="submit">Save</button></div></form></dialog>
 
-<dialog id="look-box" class="wide" aria-label="Card"><iframe id="look-card" title="Card preview"></iframe><p id="look-about" class="dim"></p><div class="row"><button type="button" id="look-more" class="quiet" aria-haspopup="dialog">More</button><button type="button" id="look-edit" class="quiet">Edit</button><button type="button" class="close">Close</button></div></dialog>
+<dialog id="look-box" class="wide" aria-label="Card"><iframe id="look-card" name="look-card" title="Card preview"></iframe><p id="look-about" class="dim"></p><div class="row"><button type="button" id="look-more" class="quiet" aria-haspopup="dialog">More</button><button type="button" id="look-edit" class="quiet">Edit</button><button type="button" class="close">Close</button></div></dialog>
 
 <dialog id="move-box"><form method="dialog"><h2>Change deck</h2><label for="move-deck">Move to</label><select id="move-deck"></select><p class="error" role="alert"></p>
 <div class="row"><button type="button" class="quiet close">Cancel</button><button type="submit">Move</button></div></form></dialog>

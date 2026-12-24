@@ -1,0 +1,283 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{color-scheme:light dark;--ink:#020202;--dim:#616161;--field:#8a8a8a;--soft:#e8e8e8;--back:#fcfcfc;--focus:#2563c9}
+@media(prefers-color-scheme:dark){:root{--ink:#fcfcfc;--dim:#afafaf;--field:#858585;--soft:#555;--back:#404040;--focus:#93c5fd}}
+*{box-sizing:border-box}html{background:var(--back)}body{margin:0;color:var(--ink);font:16px/1.5 system-ui,sans-serif;-webkit-text-size-adjust:100%}
+#tools{position:sticky;top:0;z-index:1;display:flex;flex-wrap:wrap;gap:2px;padding:2px 0 6px;background:var(--back);border-bottom:1px solid var(--soft)}
+#tools button,#tools label{position:relative;display:flex;align-items:center;justify-content:center;min-width:36px;height:36px;padding:0 8px;margin:0;border:0;border-radius:8px;background:none;color:var(--ink);font:inherit;cursor:pointer;touch-action:manipulation}
+#tools :is(button,label):hover{background:var(--soft)}#tools [aria-pressed=true]{background:var(--soft);box-shadow:inset 0 0 0 1px var(--field)}#tools button:disabled{opacity:.4;cursor:default}
+#tools svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}#tools sub,#tools sup{font-size:11px;line-height:0}
+#tools input{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:0;cursor:pointer}#tools label:focus-within{outline:2px solid var(--focus)}
+.name{font-weight:600;margin:12px 0 4px}
+.box{display:block;width:100%;min-height:52px;padding:10px 12px;border:1px solid var(--field);border-radius:8px;background:transparent;color:inherit;font:inherit;overflow-wrap:anywhere;outline:0;cursor:text;overflow-x:auto}
+.box:focus{border-color:var(--focus);box-shadow:0 0 0 1px var(--focus)}textarea.box{font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;min-height:110px;resize:vertical}
+.box img{max-width:100%;max-height:200px;vertical-align:middle}.box ul,.box ol{margin:4px 0;padding-left:24px}.box table{border-collapse:collapse}.box :is(td,th){border:1px solid var(--field);padding:2px 6px}
+@media(hover:none){.box img{max-height:120px}#tools :is(button,label){min-width:40px;height:42px}#tools :is(button,label):hover{background:none}#tools [aria-pressed=true]{background:var(--soft)!important}textarea.box{font-size:16px}}
+:focus-visible{outline:2px solid var(--focus);outline-offset:-2px}.box:focus-visible{outline:0}
+</style></head>
+<body><div id="all"><div id="tools" role="toolbar" aria-label="Formatting">
+<button data-do="bold" title="Bold (Ctrl+B or ⌘B)" aria-label="Bold"><b>B</b></button>
+<button data-do="italic" title="Italic (Ctrl+I or ⌘I)" aria-label="Italic"><i>I</i></button>
+<button data-do="underline" title="Underline (Ctrl+U or ⌘U)" aria-label="Underline"><u>U</u></button>
+<button data-do="subscript" title="Subscript" aria-label="Subscript"><span>x<sub>2</sub></span></button>
+<button data-do="superscript" title="Superscript" aria-label="Superscript"><span>x<sup>2</sup></span></button>
+<button data-do="insertUnorderedList" title="Bulleted list" aria-label="Bulleted list"><svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01"/></svg></button>
+<button data-do="insertOrderedList" title="Numbered list" aria-label="Numbered list"><svg viewBox="0 0 24 24"><path d="M10 6h10M10 12h10M10 18h10M4 4.500l1.500-1V8.500M4 13.500c0-2 3-2 3 0 0 1.500-3 2-3 4h3"/></svg></button>
+<button data-do="removeFormat" title="Clear formatting" aria-label="Clear formatting"><svg viewBox="0 0 24 24"><path d="M6 5h12M12 5l-2 9M9 19h3M15 15l5 5M20 15l-5 5"/></svg></button>
+<label title="Add a picture" id="picture"><svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><circle cx="8.500" cy="10" r="1.500"/><path d="M4 18l5-5 3 3 4-5 5 6"/></svg><input type="file" accept="image/*" aria-label="Add a picture"></label>
+<button id="cloze" title="Make cloze (Ctrl+Shift+C or ⌘⇧C). Hold Alt to use the last number again." aria-label="Make cloze">[…]</button>
+<button id="source" title="Show this field's HTML" aria-label="Show this field's HTML" aria-pressed="false">&lt;/&gt;</button>
+</div><div id="fields"></div></div>
+<script>
+// The box for writing a note's fields. It runs in a sealed frame, because a field can hold
+// anyone's HTML: nothing in it can run, and nothing here can reach the page or the login.
+(() => {
+  const $ = (id) => document.getElementById(id), up = (msg) => parent.postMessage(msg, "*"), NAME = "data-editor-src";
+  let fields = [], at = 0, spot = null, files = {}, quiet = false;
+
+  // A picture shows from the site or from this device, and keeps its own name in the note.
+  const shown = (name) => { if (files[name]) return files[name]; let plain = name; try { plain = decodeURIComponent(name); } catch { /* a bare % */ } return encodeURIComponent(plain); };
+  function parse(html) {
+    const t = document.createElement("template");
+    t.innerHTML = html;
+    for (const img of t.content.querySelectorAll("img[src]")) {
+      const name = img.getAttribute("src");
+      if (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(name)) continue;
+      img.setAttribute(NAME, name);
+      img.setAttribute("src", shown(name));
+    }
+    return t.content;
+  }
+  function clean(node) {
+    for (const img of node.querySelectorAll(`img[${NAME}]`)) { img.setAttribute("src", img.getAttribute(NAME)); img.removeAttribute(NAME); }
+    return node;
+  }
+  function written(f) {
+    const html = f.area ? f.area.value : clean(f.el.cloneNode(true)).innerHTML.replace(/<br>$/, "");
+    const t = document.createElement("template");
+    t.innerHTML = html;
+    return t.content.textContent.trim() || t.content.querySelector("img,audio,video,table,svg,hr,iframe,object") ? html : "";
+  }
+  const values = () => fields.map((f) => (f.touched ? written(f) : f.html));
+  const box = (f) => f.area ?? f.el;
+
+  function build(m) {
+    for (const url of Object.values(files)) URL.revokeObjectURL(url);
+    files = Object.fromEntries(Object.entries(m.files ?? {}).map(([name, blob]) => [name, URL.createObjectURL(blob)]));
+    let base = document.querySelector("base");
+    if (!base) document.head.prepend((base = document.createElement("base")));
+    base.href = `${new URL(location.href).origin}/m/${m.media}/`;
+    spot = null;
+    at = 0;
+    fields = m.fields.map(({ name, html }, i) => {
+      const el = document.createElement("div"), label = document.createElement("div");
+      label.className = "name";
+      label.id = `name-${i}`;
+      label.textContent = name;
+      Object.assign(el, { className: "box", contentEditable: "true", dir: "auto" });
+      el.setAttribute("role", "textbox");
+      el.setAttribute("aria-multiline", "true");
+      el.setAttribute("aria-labelledby", label.id);
+      el.append(parse(html));
+      return { el, label, html, touched: false, area: null };
+    });
+    $("fields").replaceChildren(...fields.flatMap((f) => [f.label, f.el]));
+    $("cloze").hidden = !m.cloze;
+    $("cloze").style.display = m.cloze ? "" : "none";
+    fields.forEach((f, i) => wire(f, f.el, i));
+    state();
+  }
+  function wire(f, el, i) {
+    el.addEventListener("focus", () => { at = i; state(); });
+    el.addEventListener("input", () => { f.touched = true; if (!quiet) tell(i); });
+  }
+  const tell = (i) => up({ type: "change", values: values(), first: i === 0 });
+
+  // Where the cursor is, so that a picture lands there after it's been chosen.
+  document.addEventListener("selectionchange", () => {
+    const s = getSelection();
+    if (s.rangeCount && fields[at]?.el.contains(s.anchorNode) && !fields[at].area) spot = s.getRangeAt(0).cloneRange();
+    state();
+  });
+  function back() {
+    const f = fields[at];
+    if (f.area) { f.area.focus(); return; }
+    f.el.focus();
+    const s = getSelection();
+    if (s.rangeCount && f.el.contains(s.anchorNode)) return;
+    const r = spot && f.el.contains(spot.startContainer) ? spot : document.createRange();
+    if (r !== spot) { r.selectNodeContents(f.el); r.collapse(false); }
+    s.removeAllRanges();
+    s.addRange(r);
+  }
+  function state() {
+    const raw = !!fields[at]?.area, inside = fields[at]?.el.contains(getSelection().anchorNode);
+    for (const b of document.querySelectorAll("[data-do]")) {
+      b.disabled = raw;
+      if (b.dataset.do !== "removeFormat") b.setAttribute("aria-pressed", String(!raw && !!inside && document.queryCommandState(b.dataset.do)));
+    }
+    $("source").setAttribute("aria-pressed", String(raw));
+  }
+  const run = (what, value) => { back(); document.execCommand(what, false, value); state(); };
+  const insert = (html) => {
+    back();
+    const area = fields[at].area;
+    if (!area) return document.execCommand("insertHTML", false, html);
+    area.setRangeText(html, area.selectionStart, area.selectionEnd, "end");
+    area.dispatchEvent(new Event("input"));
+  };
+
+  // Hides the selected words, or leaves room to type them. A new number makes a separate card.
+  function cloze(same) {
+    if ($("cloze").hidden) return;
+    back();
+    const used = [...values().join(" ").matchAll(/\{\{c(\d+)::/g)].map((x) => Number(x[1])), highest = Math.max(0, ...used), n = same ? Math.max(1, highest) : highest + 1;
+    const area = fields[at].area, start = `{{c${n}::`;
+    if (area) {
+      const from = area.selectionStart, words = area.value.slice(from, area.selectionEnd);
+      insert(`${start}${words}}}`);
+      if (!words) area.setSelectionRange(from + start.length, from + start.length);
+      return;
+    }
+    const s = getSelection(), empty = s.isCollapsed, r = s.getRangeAt(0).cloneRange();
+    if (empty) {
+      document.execCommand("insertText", false, `${start}}}`);
+      for (let i = 0; i < 2; i++) s.modify("move", "backward", "character");
+      return;
+    }
+    // If all of a bold word is chosen, for example, its formatting goes inside with it.
+    let whole = false;
+    for (let n = r.commonAncestorContainer; n !== fields[at].el; n = n.parentNode) {
+      if (n.nodeType === 1 && getComputedStyle(n).display !== "inline") break;
+      const all = document.createRange();
+      all.selectNodeContents(n);
+      if (r.toString() !== all.toString()) break;
+      if (n.nodeType === 1) { r.selectNode(n); whole = true; }
+    }
+    const inside = (n) => (n.nodeType === 1 ? n : n.parentNode);
+    if (whole || inside(r.startContainer) !== inside(r.endContainer)) {
+      const part = document.createElement("div");
+      part.append(r.cloneContents());
+      s.removeAllRanges();
+      s.addRange(r);
+      insertClean(`${start}${part.innerHTML}}}`);
+      return;
+    }
+    // Otherwise it's written around the words, so formatting that reaches past them stays.
+    const from = [r.startContainer, r.startOffset];
+    s.collapse(r.endContainer, r.endOffset);
+    document.execCommand("insertText", false, "}}");
+    s.collapse(...from);
+    document.execCommand("insertText", false, start);
+  }
+  const insertClean = (html) => document.execCommand("insertHTML", false, html);
+
+  function source() {
+    const f = fields[at], i = at;
+    if (f.area) {
+      const html = f.area.value;
+      f.el.replaceChildren(parse(html));
+      f.area.replaceWith(f.el);
+      f.area = null;
+    } else {
+      const area = document.createElement("textarea"), html = f.touched ? written(f) : f.html;
+      Object.assign(area, { className: "box", value: html, spellcheck: false });
+      area.setAttribute("aria-labelledby", f.label.id);
+      area.setAttribute("autocapitalize", "none");
+      f.el.replaceWith(area);
+      f.area = area;
+      wire(f, area, i);
+    }
+    spot = null;
+    box(f).focus();
+    state();
+  }
+
+  // Pasting keeps simple formatting and drops everything else, such as fonts and colours.
+  const KEEP = new Set("B STRONG I EM U S SUB SUP BR UL OL LI TABLE TBODY THEAD TR TD TH CODE PRE BLOCKQUOTE".split(" "));
+  const DROP = "script,style,title,meta,link,head,template,noscript,iframe,object,svg,img";
+  function tidy(html) {
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    for (const x of doc.querySelectorAll(DROP)) x.remove();
+    const copy = (from, to) => {
+      for (const n of from.childNodes) {
+        if (n.nodeType === 3) to.append(n.data.replace(/[\r\n\t ]+/g, " "));
+        else if (n.nodeType === 1) {
+          const keep = KEEP.has(n.tagName) && !(n.tagName === "B" && /font-weight:\s*(normal|400)/.test(n.getAttribute("style") ?? "")), block = /^(P|DIV|H[1-6]|SECTION|ARTICLE)$/.test(n.tagName);
+          if (block && to.lastChild && to.lastChild.nodeName !== "BR" && to.textContent.trim()) to.append(document.createElement("br"));
+          const into = keep ? to.appendChild(document.createElement(n.tagName)) : to;
+          copy(n, into);
+          if (block && n.nextElementSibling && to.lastChild?.nodeName !== "BR") to.append(document.createElement("br"));
+        }
+      }
+      return to;
+    };
+    return copy(doc.body, document.createElement("div")).innerHTML.trim();
+  }
+  const text = (t) => t.replace(/\r\n?/g, "\n").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
+  // Read here, because browsers may not let the page open a file that was chosen in this frame.
+  async function send(file) {
+    let bytes = null;
+    try { bytes = await file.arrayBuffer(); } catch { /* the page says it can't be used */ }
+    up({ type: "pick", bytes, kind: file.type });
+  }
+  function take(data) {
+    const pictures = [...data.files].filter((f) => f.type.startsWith("image/")), html = data.getData("text/html"), plain = data.getData("text/plain"), rich = html && tidy(html);
+    if (pictures.length && !plain.trim()) pictures.forEach(send);
+    else if (rich) insert(rich);
+    else if (plain) insert(text(plain));
+    else return false;
+    return true;
+  }
+  document.addEventListener("paste", (e) => { if (!fields[at]?.area && take(e.clipboardData)) e.preventDefault(); });
+  document.addEventListener("dragover", (e) => e.preventDefault());
+  document.addEventListener("drop", (e) => {
+    const i = fields.findIndex((f) => box(f).contains(e.target));
+    if (i >= 0 && e.dataTransfer.files.length) { at = i; spot = null; [...e.dataTransfer.files].filter((f) => f.type.startsWith("image/")).forEach(send); }
+    if (i < 0 || e.dataTransfer.files.length) e.preventDefault();
+  });
+
+  // Enter makes a line break, as in Anki, except in lists.
+  document.addEventListener("beforeinput", (e) => {
+    if (e.inputType !== "insertParagraph" || fields[at]?.area) return;
+    const n = getSelection().anchorNode;
+    if ((n?.nodeType === 1 ? n : n?.parentElement)?.closest("li,pre,td,th")) return;
+    e.preventDefault();
+    document.execCommand("insertLineBreak");
+  });
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.preventDefault(); up({ type: "close" }); return; }
+    if (!(e.metaKey || e.ctrlKey)) return;
+    if (e.key === "Enter") { e.preventDefault(); if (!e.repeat) up({ type: "submit" }); }
+    else if (e.shiftKey && e.code === "KeyC") { e.preventDefault(); cloze(e.altKey); }
+  });
+
+  for (const b of document.querySelectorAll("#tools button")) {
+    b.type = "button";
+    b.addEventListener("mousedown", (e) => e.preventDefault()); // keeps the cursor, and the keyboard open
+    if (b.dataset.do) b.addEventListener("click", () => run(b.dataset.do));
+  }
+  $("cloze").addEventListener("click", (e) => cloze(e.altKey));
+  $("source").addEventListener("click", source);
+  $("picture").querySelector("input").addEventListener("change", (e) => {
+    const file = e.target.files[0];
+    if (file) send(file).finally(() => { e.target.value = ""; });
+  });
+
+  addEventListener("message", (e) => {
+    if (e.source !== parent) return;
+    const m = e.data;
+    if (m.type === "set") build(m);
+    else if (m.type === "get") up({ type: "values", id: m.id, values: values() });
+    else if (m.type === "focus") { at = Math.min(m.index, fields.length - 1); spot = null; back(); }
+    else if (m.type === "picture") {
+      files[m.name] ??= URL.createObjectURL(m.blob);
+      insert(fields[at].area ? `<img src="${m.name}">` : `<img ${NAME}="${m.name}" src="${files[m.name]}">`);
+    }
+  });
+  document.execCommand("styleWithCSS", false, false);
+  new ResizeObserver(() => up({ type: "size", height: Math.ceil($("all").getBoundingClientRect().height) + 2 })).observe($("all"));
+  up({ type: "ready" });
+})();
+</script></body></html>

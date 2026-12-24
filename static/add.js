@@ -1,32 +1,34 @@
-// Adding notes. What's typed is plain text: it shows on the card exactly as written.
+// Adding notes, with the editor in editor.html.
 //
 // Each note gets its id here, before it's sent, so sending it twice adds it once. Without a
 // connection it waits on this device, next to the reviews: see offline.js.
 const adding = (() => {
   const $ = (id) => document.getElementById(id), make = (tag, props) => Object.assign(document.createElement(tag), props);
   const CLOZE = /\{\{c\d+::/, LONGEST = 200_000;
-  let options = null, added = 0, timer, checking = 0;
+  let options = null, added = 0, timer, checking = 0, values = [];
+  const box = makeEditor("add-editor", {
+    change(now, first) { values = now; typed(first); },
+    submit: () => once(add),
+    failed: (text) => say("", text),
+  });
 
   const type = () => options.types.find((t) => t.id === $("add-type").value);
-  const boxes = () => [...$("add-fields").querySelectorAll("textarea")];
-  const html = (text) => text.replace(/\r\n?/g, "\n").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
-  const written = () => boxes().some((b) => b.value.trim());
+  const html = (text) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\n/g, "<br>");
+  const written = () => values.some((v) => !blank(v));
   const newId = () => `web${Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("")}`;
   const say = (text = "", error = "") => { $("add-said").textContent = text; $("add-box").querySelector(".error").textContent = error; };
 
-  function showFields(values = []) {
+  async function showFields(list = []) {
     const t = type();
-    $("add-fields").replaceChildren(...t.fields.flatMap((name, i) => [
-      make("label", { htmlFor: `add-${i}`, textContent: name }), make("textarea", { id: `add-${i}`, rows: 2, value: values[i] ?? "" }),
-    ]));
-    $("add-cloze").hidden = !t.cloze;
+    values = t.fields.map((_, i) => list[i] ?? "");
     $("add-same").hidden = true;
+    await box.set(t.fields.map((name, i) => ({ name, html: values[i] })), t.cloze);
   }
 
   // What's being written is kept, so closing the box or losing the page doesn't lose it.
-  const keep = () => offline.remember("draft", { type: $("add-type").value, deck: $("add-deck").value, tags: $("add-tags").value, fields: boxes().map((b) => b.value) });
+  const keep = () => offline.remember("draft", { type: $("add-type").value, deck: $("add-deck").value, tags: $("add-tags").value, html: values });
 
-  function fill(draft, deck) {
+  async function fill(draft, deck) {
     const pick = (box, list, ...ids) => {
       box.replaceChildren(...list.map((x) => new Option(x.name.replaceAll("::", " › "), x.id)));
       box.value = ids.find((id) => list.some((x) => x.id === id)) ?? list[0].id;
@@ -34,8 +36,9 @@ const adding = (() => {
     pick($("add-type"), options.types, draft?.type, options.type);
     pick($("add-deck"), options.decks, deck, draft?.deck, options.deck);
     $("add-tags").value = draft?.tags ?? "";
-    showFields(draft?.fields);
     suggest();
+    // Drafts from before there was formatting hold plain text.
+    await showFields(draft?.html ?? draft?.fields?.map(html));
   }
 
   async function open(deck) {
@@ -47,11 +50,11 @@ const adding = (() => {
     options = fresh ?? await offline.recall("adding");
     if (!options) throw new ApiError("Open this once with a connection first. After that, it works offline too.");
     added = 0;
-    fill(await offline.recall("draft"), deck);
     say();
     $("add-box").showModal();
+    await fill(await offline.recall("draft"), deck);
     showWaiting();
-    if (!touch.matches) boxes()[0].focus();
+    if (!touch.matches) box.focus();
     alike();
   }
 
@@ -60,17 +63,17 @@ const adding = (() => {
     const notes = await offline.notes();
     $("add-waiting").hidden = !notes.length;
     $("add-list").replaceChildren(...notes.map((n) => {
-      const li = make("li", {}), text = make("div", {}), title = make("span", { textContent: n.typed.find((v) => v.trim())?.trim().slice(0, 80) ?? "" });
+      const li = make("li", {}), text = make("div", {}), title = make("span", { textContent: offline.plainText(n.fields.find((v) => !blank(v)) ?? "").slice(0, 80) || "(picture)" });
       const again = make("button", { type: "button", className: "quiet", textContent: "Edit" }), drop = make("button", { type: "button", className: "quiet", textContent: "Delete" });
       text.append(title, make("small", { className: n.problem ? "error" : "dim", textContent: n.problem || "Waiting for a connection" }));
       again.addEventListener("click", async () => {
         if (written()) return say("", "Add or clear the note you're writing first.");
         await offline.dropNote(n.id);
-        fill({ ...n, fields: n.typed });
+        await fill({ ...n, html: n.fields });
         await keep();
         say();
         showWaiting();
-        boxes()[0].focus();
+        box.focus();
       });
       drop.addEventListener("click", async () => {
         if (drop.textContent === "Delete") { drop.textContent = "Really delete?"; return; }
@@ -82,61 +85,48 @@ const adding = (() => {
     }));
   }
 
-  function wrong(t, values) {
+  function wrong(t) {
     if (values.join("").length > LONGEST) return "That's too long for one note.";
-    if (!values[0].trim()) return `Fill in "${t.fields[0]}" first.`;
-    if (t.cloze && !values.some((v) => CLOZE.test(v))) return "Hide at least one part. Select a word, then press Make cloze.";
+    if (blank(values[0])) return `Fill in "${t.fields[0]}" first.`;
+    if (t.cloze && !values.some((v) => CLOZE.test(v))) return "Hide at least one part. Select a word, then press […].";
     if (!t.cloze && values.some((v) => CLOZE.test(v))) return "Cloze deletions need the Cloze note type. Choose it above.";
     return "";
   }
 
   async function add() {
-    const t = type(), typed = boxes().map((b) => b.value), problem = wrong(t, typed);
+    const t = type();
+    values = await box.get();
+    const problem = wrong(t);
     if (problem) return say("", problem);
-    const note = { id: newId(), type: t.id, deck: $("add-deck").value, tags: $("add-tags").value, fields: typed.map(html) };
+    const note = { id: newId(), type: t.id, deck: $("add-deck").value, tags: $("add-tags").value, fields: values };
     let cards = 0;
     if (!away) {
-      try { ({ cards } = await api("add", note)); } catch (err) {
+      try { await offline.sendPictures(values.join(" ")); ({ cards } = await api("add", note)); } catch (err) {
         if (err.code === "login") { $("add-box").close(); throw err; }
         if (err.code !== "offline") return say("", err.message);
         away = true;
       }
     }
     if (away) {
-      try { await offline.addNote({ ...note, typed }); } catch { return say("", "This device can't store the note right now, so it wasn't added. Try again when you're back online."); }
+      try { await offline.addNote(note); } catch { return say("", "This device can't store the note right now, so it wasn't added. Try again when you're back online."); }
     }
     added++;
-    for (const b of boxes()) b.value = "";
-    $("add-same").hidden = true;
+    await showFields();
     await keep();
     say(cards ? `Added ${cards === 1 ? "1 card" : `${cards} cards`}.` : "Saved on this device. It will be added when you're back online.");
     showWaiting();
-    boxes()[0].focus();
+    box.focus();
   }
 
   // Says so if another note already starts with the same words, as Anki does. It can still be added.
   async function alike() {
-    const mine = ++checking, text = boxes()[0].value.trim();
+    const mine = ++checking, text = blank(values[0]) ? "" : values[0];
     let same = false;
     if (text && !away) {
-      try { ({ same } = await api("add-check", { type: $("add-type").value, text: html(boxes()[0].value).slice(0, LONGEST) })); } catch { /* only a hint */ }
+      try { ({ same } = await api("add-check", { type: $("add-type").value, text: text.slice(0, LONGEST) })); } catch { /* only a hint */ }
     }
     if (mine === checking) $("add-same").hidden = !same;
   }
-
-  // Wraps the selected words, or leaves room to type them. A new number makes a separate card.
-  function cloze(same) {
-    const list = boxes(), box = list.includes(last) ? last : list[0], numbers = list.flatMap((b) => [...b.value.matchAll(/\{\{c(\d+)::/g)].map((m) => Number(m[1])));
-    const highest = Math.max(0, ...numbers), n = same ? Math.max(1, highest) : highest + 1;
-    const { selectionStart: from, selectionEnd: to } = box, words = box.value.slice(from, to), start = `{{c${n}::`;
-    box.setRangeText(`${start}${words}}}`, from, to, "end");
-    const at = from + start.length + words.length;
-    say();
-    box.focus();
-    if (!words) box.setSelectionRange(at, at);
-    keep();
-  }
-  let last = null;
 
   // Tags already in the collection that start like the one being typed.
   function suggest() {
@@ -155,25 +145,15 @@ const adding = (() => {
     }));
   }
 
-  $("add-box").addEventListener("input", (e) => {
+  function typed(first) {
     say();
     clearTimeout(timer);
-    const first = e.target === boxes()[0];
-    if (e.target === $("add-tags")) suggest();
     timer = setTimeout(() => { keep(); if (first) alike(); }, 500);
-  });
-  $("add-type").addEventListener("change", () => { showFields(boxes().map((b) => b.value)); keep(); alike(); });
-  $("add-deck").addEventListener("change", keep);
-  $("add-fields").addEventListener("focusin", (e) => { last = e.target; });
-  for (const b of [$("add-cloze")]) {
-    b.addEventListener("pointerdown", (e) => e.preventDefault()); // keeps the selection, and the keyboard open
-    b.addEventListener("click", (e) => cloze(e.altKey));
   }
-  $("add-box").addEventListener("keydown", (e) => {
-    if (!(e.metaKey || e.ctrlKey)) return;
-    if (e.key === "Enter") { e.preventDefault(); if (!e.repeat) once(add); }
-    else if (e.shiftKey && e.code === "KeyC" && type().cloze) { e.preventDefault(); cloze(e.altKey); }
-  });
+  $("add-tags").addEventListener("input", () => { suggest(); typed(false); });
+  $("add-type").addEventListener("change", async () => { await showFields(await box.get()); keep(); alike(); });
+  $("add-deck").addEventListener("change", keep);
+  $("add-box").addEventListener("keydown", (e) => { if ((e.metaKey || e.ctrlKey) && e.key === "Enter" && !e.repeat) { e.preventDefault(); once(add); } });
   $("add-box").querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); once(add); });
   $("add-box").addEventListener("close", () => {
     clearTimeout(timer);

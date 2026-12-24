@@ -25,8 +25,8 @@ U undo. Undo covers everything except custom study and the deck options.
 ## Adding cards
 
 **Add** on the deck list, or the A key there: choose a note type and deck, fill in the fields and
-tags. What's typed shows on the card as written. **Make cloze** hides the selected words
-(Ctrl+Shift+C or ⌘⇧C), and Ctrl+Enter or ⌘Enter adds the note. A note that isn't finished is kept
+tags. **[…]** hides the selected words as a cloze (Ctrl+Shift+C or ⌘⇧C), and Ctrl+Enter or
+⌘Enter adds the note. A note that isn't finished is kept
 on the device. Image occlusion notes can't be made here.
 
 It works without a connection once it has been opened with one. Notes wait on the device and are
@@ -39,6 +39,19 @@ deleted, it stays under **Add** with the reason.
 as `deck:BIO230 tag:exam is:due`, and by deck and state. Tapping a card shows its front and back.
 The ⋯ menu edits, flags, marks, suspends, buries, moves, reschedules, resets or deletes it, or
 changes its tags. **Select** does the same to many cards at once. Undo works until the next sync.
+
+## Formatting and pictures
+
+Adding and editing share one editor: bold, italic, underline, subscript, superscript, lists,
+clearing formatting, and **</>** to see and change a field's HTML. Pasting keeps simple formatting
+and drops fonts and colours.
+
+Pictures can be chosen, taken with a phone's camera, pasted or dropped in. Photos are made at most
+1600 pixels wide or high, and the location and camera details are removed. GIFs are kept as they
+are, up to 5 MB. Without a connection, pictures wait on the device with their note.
+
+The server gives each picture to the sync server the way a syncing device does, so it reaches the
+person's other devices. It still only reads the sync server's folder.
 
 ## Offline
 
@@ -101,7 +114,7 @@ token. Set `DENKARD_URL=` (empty) to remove the leaderboard for everyone.
 
 ## Doesn't work yet
 
-Adding pictures, formatting buttons, full statistics, deck options,
+Adding sounds, text colours, making image occlusion notes, full statistics, deck options,
 text-to-speech, pictures loaded from other websites, custom scheduling code and add-ons.
 
 ## Good to know
@@ -115,7 +128,7 @@ text-to-speech, pictures loaded from other websites, custom scheduling code and 
 - To delete someone's account, have them log out first, or delete their folder in
   `/data/collections` (its name is the SHA-256 of the username).
 - Card code runs in a sealed frame. It can't read the login, call the site or reach other
-  websites.
+  websites. The editor is sealed too, and card code doesn't run there at all.
 
 ## Install
 

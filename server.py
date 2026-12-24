@@ -6,6 +6,7 @@ import base64
 import gzip
 import hashlib
 import html
+import io
 import json
 import logging
 import mimetypes
@@ -19,6 +20,9 @@ import sys
 import threading
 import time
 import unicodedata
+import urllib.error
+import urllib.request
+import zipfile
 import zlib
 from concurrent.futures import ThreadPoolExecutor
 from itertools import groupby
@@ -1391,7 +1395,7 @@ def note_fields():
         if not card:
             return {**next_card(account), "changed": True}
         note = card.note()
-        return {"mod": note.mod, "tags": " ".join(note.tags), "fields": [{"name": k, "value": v} for k, v in note.items()]}
+        return {"mod": note.mod, "cloze": note.note_type()["type"] == CLOZE, "tags": " ".join(note.tags), "fields": [{"name": k, "value": v} for k, v in note.items()]}
 
     return with_account(run)
 
@@ -1511,6 +1515,59 @@ def add_note():
         return {"cards": len(note.card_ids())}
 
     return with_account(run)
+
+
+PICTURE = re.compile(r"paste-([0-9a-f]{40})\.(jpg|png|gif)")
+STARTS = {"jpg": b"\xff\xd8\xff", "png": b"\x89PNG\r\n\x1a\n", "gif": b"GIF8"}
+
+
+def zstd_stored(data: bytes) -> bytes:
+    """A zstd file without compression, because pictures are compressed already."""
+    parts = [data[i:i + 131072] for i in range(0, len(data), 131072)]
+    return b"\x28\xb5\x2f\xfd\x00\x58" + b"".join(((len(p) << 3) | (i == len(parts) - 1)).to_bytes(3, "little") + p for i, p in enumerate(parts))
+
+
+def upload_media(hkey: str, name: str, data: bytes) -> None:
+    """Gives the sync server one file, as a syncing device does. This never downloads or changes others."""
+    pack = io.BytesIO()
+    with zipfile.ZipFile(pack, "w") as z:
+        z.writestr("_meta", json.dumps([[name, "0"]]))
+        z.writestr("0", data)
+    req = urllib.request.Request(SYNC_URL + "msync/uploadChanges", data=zstd_stored(pack.getvalue()), headers={
+        "anki-sync": json.dumps({"v": 11, "k": hkey, "c": "anki,web-reviewer", "s": secrets.token_hex(4)}), "Content-Type": "application/octet-stream"})
+    try:
+        urllib.request.urlopen(req, timeout=60).close()
+    except urllib.error.HTTPError as err:
+        if err.code == 403:
+            raise Problem(401, "Your sync password has changed. Please log in again.", "login") from err
+        log.warning("picture upload: %s", err)
+        raise Problem(503, "The sync server didn't take the picture. Try again in a few minutes.", "sync") from err
+    except OSError as err:
+        raise Problem(503, "Can't reach the sync server right now. Try again in a few minutes.", "sync") from err
+
+
+@app.post("/api/picture")
+def picture():
+    """Stores a picture for a note. Its name is made from its contents, so it can't replace another."""
+    request.max_content_length = 12 * 1024 * 1024
+    data = body()
+    row = current()
+    name = str(data.get("name", ""))
+    match = PICTURE.fullmatch(name)
+    try:
+        content = base64.b64decode(str(data.get("data", "")), validate=True)
+    except ValueError as err:
+        raise Problem(400, "Bad request.") from err
+    if not match or not content.startswith(STARTS[match[2]]) or hashlib.sha1(content).hexdigest() != match[1]:
+        raise Problem(400, "That isn't a picture this site can use.")
+    path = MEDIA_ROOT / row[0] / "media" / name
+    there = lambda: path.is_file() and path.stat().st_size == len(content)
+    if not there():
+        upload_media(row[1], name, content)
+        if not there():
+            log.warning("picture uploaded for %s, but it isn't in %s", row[0], path.parent)
+            raise Problem(503, "The picture didn't arrive. Try again in a few minutes.", "sync")
+    return jsonify(ok=True)
 
 
 @app.post("/api/info")
@@ -1684,12 +1741,18 @@ def build_frame() -> bytes:
 
 
 FRAME = build_frame()
-SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "add.js", "browse.js", "manifest.webmanifest", "icon.png")
-VERSION = hashlib.sha256(FRAME + b"".join((HERE / "static" / n).read_bytes() for n in (*SHELL, "index.html", "sw.js"))).hexdigest()[:12]
+EDITOR = (HERE / "static" / "editor.html").read_bytes()
+# Fields can hold anyone's HTML. In the editor only its own script may run, and nothing can be sent.
+EDITOR_CSP = (
+    "sandbox allow-scripts; default-src 'none'; script-src 'sha256-" + base64.b64encode(hashlib.sha256(re.search(rb"<script>(.*?)</script>", EDITOR, re.S)[1]).digest()).decode()
+    + f"'; style-src 'unsafe-inline'; img-src {PUBLIC_URL} data: blob:; form-action 'none'; base-uri {PUBLIC_URL}; frame-ancestors {PUBLIC_URL}"
+)
+SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "editor.js", "add.js", "browse.js", "manifest.webmanifest", "icon.png")
+VERSION = hashlib.sha256(FRAME + EDITOR + b"".join((HERE / "static" / n).read_bytes() for n in (*SHELL, "index.html", "sw.js"))).hexdigest()[:12]
 INDEX = re.sub(r'(/static/[\w.]+)"', rf'\1?v={VERSION}"', (HERE / "static" / "index.html").read_text("utf-8")).encode()
 WORKER = (HERE / "static" / "sw.js").read_text("utf-8").replace("[[VERSION]]", VERSION).replace(
-    "[[SHELL]]", json.dumps(["/", f"/frame?v={VERSION}", *(f"/static/{n}?v={VERSION}" for n in SHELL)])).encode()
-ZIPPED = {id(data): gzip.compress(data, 9) for data in (FRAME, INDEX, WORKER)}
+    "[[SHELL]]", json.dumps(["/", f"/frame?v={VERSION}", f"/editor?v={VERSION}", *(f"/static/{n}?v={VERSION}" for n in SHELL)])).encode()
+ZIPPED = {id(data): gzip.compress(data, 9) for data in (FRAME, EDITOR, INDEX, WORKER)}
 
 
 def built(data: bytes, kind: str, csp: str):
@@ -1707,6 +1770,11 @@ def built(data: bytes, kind: str, csp: str):
 @app.get("/frame")
 def frame():
     return built(FRAME, "text/html; charset=utf-8", FRAME_CSP)
+
+
+@app.get("/editor")
+def editor():
+    return built(EDITOR, "text/html; charset=utf-8", EDITOR_CSP)
 
 
 @app.get("/sw.js")

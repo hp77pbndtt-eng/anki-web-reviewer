@@ -659,30 +659,25 @@ const editCard = (id, local, done, browse = false) => once(async () => {
     data = { local: true, tags: card.tags.join(" "), fields: card.fields.map(([name, value]) => ({ name, value })) };
   }
   editing = { ...data, card: id, done, browse };
-  $("edit-fields").replaceChildren(...data.fields.flatMap((f, i) => {
-    const label = Object.assign(document.createElement("label"), { htmlFor: `field-${i}`, textContent: f.name });
-    const box = Object.assign(document.createElement("textarea"), { id: `field-${i}`, rows: 2 });
-    // Show line breaks as line breaks, unless the field already has raw ones that would get mixed up.
-    f.breaks = !f.value.includes("\n");
-    box.value = f.shown = f.breaks ? f.value.replace(/<br\s*\/?>/gi, "\n") : f.value;
-    return [label, box];
-  }));
   $("edit-tags").value = data.tags;
   openBox("edit-box");
+  await editBox.set(data.fields.map((f) => ({ name: f.name, html: f.value })), data.cloze ?? data.fields.some((f) => /\{\{c\d+::/.test(f.value)));
+  if (!touch.matches) editBox.focus();
+});
+const editBox = makeEditor("edit-editor", {
+  submit: () => $("edit-box").querySelector("form").requestSubmit(),
+  failed: (text) => { $("edit-box").querySelector(".error").textContent = text; },
 });
 submit("edit-box", async () => {
-  const fields = {};
-  editing.fields.forEach((f, i) => {
-    const value = $(`field-${i}`).value;
-    if (value !== f.shown) fields[f.name] = f.breaks ? value.replace(/\n/g, "<br>") : value;
-  });
+  const fields = {}, values = await editBox.get();
+  editing.fields.forEach((f, i) => { if (values[i] !== f.value) fields[f.name] = values[i]; });
   if (!Object.keys(fields).length && $("edit-tags").value === editing.tags) return;
   const { card, mod, browse, done } = editing, tags = $("edit-tags").value;
   if (JSON.stringify(fields).length > 200_000) throw new ApiError("That's too long for one note.");
   const first = editing.fields[0];
-  if (!(fields[first.name] ?? first.value).trim()) throw new ApiError("The first field can't be empty.");
+  if (blank(fields[first.name] ?? first.value)) throw new ApiError("The first field can't be empty.");
   let shows = true, result = null;
-  if (!editing.local) result = await either(() => api("edit", { card, mod, fields, tags, browse }), () => null, () => offline.card(card));
+  if (!editing.local) result = await either(async () => { await offline.sendPictures(Object.values(fields).join(" ")); return api("edit", { card, mod, fields, tags, browse }); }, () => null, () => offline.card(card));
   if (!result) shows = await offline.edit(card, fields, [...new Set(tags.split(/\s+/).filter(Boolean))]);
   await done(result, shows);
 });

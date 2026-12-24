@@ -18,14 +18,15 @@ const offline = (() => {
 
   // Storage
   const opened = new Promise((resolve, reject) => {
-    const req = indexedDB.open("reviews", 4);
+    const req = indexedDB.open("reviews", 5);
     req.onupgradeneeded = (e) => {
       const db = req.result;
       if (e.oldVersion === 1) { db.deleteObjectStore("decks"); db.deleteObjectStore("cards"); } // unsent answers stay
       if (e.oldVersion < 1) for (const [name, key] of [["answers", "at"], ["meta", "key"]]) db.createObjectStore(name, { keyPath: key });
       if (e.oldVersion < 2) for (const name of ["decks", "cards", "places", "files"]) db.createObjectStore(name, { keyPath: "id" });
       if (e.oldVersion < 3) db.createObjectStore("notes", { keyPath: "id" }); // added here, not sent yet
-      db.createObjectStore("changes", { keyPath: "at" }); // edits, flags and so on, not sent yet
+      if (e.oldVersion < 4) db.createObjectStore("changes", { keyPath: "at" }); // edits, flags and so on, not sent yet
+      db.createObjectStore("pictures", { keyPath: "name" }); // added here, for notes that may not be sent yet
     };
     req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); };
     req.onblocked = () => reject(new Error("an older version of this site is open in another tab"));
@@ -134,7 +135,31 @@ const offline = (() => {
         if (res) found[file[0]] = await res.blob();
       }
     } catch (err) { console.warn("offline copy:", err); }
-    return found;
+    return { ...(await pictures(`${card.question} ${card.answer}`)), ...found };
+  }
+
+  // Pictures added on this device. A name comes from the picture itself, so the same one is only
+  // sent and stored once. They stay a day after they're last needed, then go.
+  const PICTURE = /paste-[0-9a-f]{40}\.(?:jpg|png|gif)/g;
+  const named = async (html) => (await Promise.all([...new Set(html.match(PICTURE) ?? [])].map((name) => get("pictures", name).catch(() => null)))).filter(Boolean);
+  const pictures = async (html) => Object.fromEntries((await named(html)).map((p) => [p.name, p.blob]));
+  async function addPicture(blob, kind) {
+    const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-1", await blob.arrayBuffer()))].map((b) => b.toString(16).padStart(2, "0")).join(""), name = `paste-${hash}.${kind}`;
+    try { await put("pictures", { name, blob, user, at: Date.now(), sent: false }); } catch { throw new Error("This device can't store the picture. It may be out of space."); }
+    return name;
+  }
+  async function sendPictures(html) {
+    for (const p of await named(html)) {
+      if (p.sent) continue;
+      const data = await new Promise((resolve, reject) => { const r = new FileReader(); r.onload = () => resolve(r.result.split(",")[1]); r.onerror = () => reject(r.error); r.readAsDataURL(p.blob); });
+      await api("picture", { name: p.name, data });
+      await put("pictures", { ...p, sent: true });
+    }
+  }
+  async function tidyPictures(all) {
+    const [drafts, notes, changes] = await Promise.all([all ? null : get("meta", "kept-draft"), ...["notes", "changes"].map((s) => tx(s, "readonly", (x) => x.getAll()))]);
+    const used = new Set(JSON.stringify([drafts, notes, changes]).match(PICTURE) ?? []);
+    await tx("pictures", "readwrite", (s) => { s.openCursor().onsuccess = (e) => { const c = e.target.result; if (!c) return; if (!used.has(c.value.name) && (all || c.value.at < Date.now() - DAY)) c.delete(); c.continue(); }; });
   }
 
   // Deletes cards and files that no saved deck uses any more.
@@ -192,6 +217,7 @@ const offline = (() => {
     const newest = decks.get(id);
     if (newest) await write({ decks: { put: [{ ...newest, ...result, done: true }] } });
     await tidy();
+    await tidyPictures();
   }
 
   // One at a time, in the background.
@@ -474,6 +500,7 @@ const offline = (() => {
       if (note.problem) continue;
       const { id, type, deck, tags, fields } = note;
       try {
+        await sendPictures(fields.join(" "));
         await api("add", { id, type, deck, tags, fields });
         await dropNote(id);
       } catch (err) {
@@ -493,6 +520,18 @@ const offline = (() => {
   async function sendChanges() {
     let refused = 0, sent = 0;
     for (let batch; (batch = (await changes()).filter((c) => !c.problem).slice(0, 10)).length; ) {
+      const lost = new Map(); // edits whose pictures the server refuses
+      for (const c of batch) {
+        try { if (c.action === "edit") await sendPictures(Object.values(c.fields).map((f) => f[1]).join(" ")); } catch (err) {
+          if (["offline", "login", "sync"].includes(err.code)) throw err;
+          lost.set(c.at, err.message);
+        }
+      }
+      if (lost.size) {
+        await tx("changes", "readwrite", (s) => { for (const c of batch) if (lost.has(c.at)) s.put({ ...c, problem: lost.get(c.at) }); });
+        refused += lost.size;
+        continue;
+      }
       const { problems } = await api("changes", { changes: batch.map(({ user, ...c }) => c) });
       const stuck = batch.flatMap((c, i) => (problems[i] && c.action === "edit" ? [{ ...c, problem: problems[i] }] : []));
       await tx("changes", "readwrite", (s) => { for (const c of batch) s.delete(c.at); for (const c of stuck) s.put(c); });
@@ -540,6 +579,7 @@ const offline = (() => {
     await tx(["decks", "cards", "places", "files", "meta"], "readwrite", (...stores) => { for (const s of stores) s.clear(); });
     memory = index = null;
     others?.postMessage("changed");
+    await tidyPictures(true);
     await caches.delete(MEDIA);
   }
 
@@ -594,7 +634,7 @@ const offline = (() => {
   const forget = quiet((key) => tx("meta", "readwrite", (s) => s.delete(`kept-${key}`)));
 
   return {
-    ready, clock, setClock, save, keep, keepAll, refresh, note, adopt, answer, undo, next, compare, flush, waiting, notes, addNote, dropNote, changes, dropChange, can, change, edit, seal, search, card, has, about, remember, recall, forget,
+    ready, clock, setClock, save, keep, keepAll, refresh, note, adopt, answer, undo, next, compare, flush, waiting, notes, addNote, dropNote, changes, dropChange, can, change, edit, seal, search, card, plainText, addPicture, sendPictures, pictures, has, about, remember, recall, forget,
     list: async () => list().catch(() => []), remove: quiet(remove), removeAll: quiet(removeAll), stale: (id) => stale.add(id), setUser: quiet(setUser), wipe: quiet(wipe),
   };
 })();
