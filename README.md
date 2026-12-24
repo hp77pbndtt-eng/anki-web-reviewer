@@ -53,6 +53,16 @@ are, up to 5 MB. Without a connection, pictures wait on the device with their no
 The server gives each picture to the sync server the way a syncing device does, so it reaches the
 person's other devices. It still only reads the sync server's folder.
 
+## Deck options
+
+**Options…** in the ⋯ menu beside a deck: daily limits for the preset, one deck or just today,
+learning and relearning steps, leeches, the order of cards, hiding related cards, intervals,
+desired retention and sound. Presets can be chosen and added. Only what's changed is saved, so
+settings that aren't shown here stay as they are, and saving never forces a one-way sync.
+
+Turning FSRS on or off, optimizing it, easy days, timers, auto advance, and renaming or deleting
+presets are left to the Anki app.
+
 ## Offline
 
 Opening a deck saves everything due today in it on that device, with up to 200 MB of pictures
@@ -73,8 +83,8 @@ deck; the person is told how many.
   kept and the offline text is shown under the deck list. After editing a cloze or a field with
   special formatting, the card shows the change once it's back online.
 - Browsing offline looks for words in the saved cards, not Anki's search language.
-- Changing decks, tags of many cards, due dates, resetting, deleting, card info and custom study
-  need a connection.
+- Changing decks, tags of many cards, due dates, resetting, deleting, card info, custom study
+  and deck options need a connection.
 - Until answers are sent, the device only estimates when cards come back. Estimated intervals
   start with `~`.
 - Cards added or changed on other devices show up after the next visit with a connection.
@@ -114,8 +124,8 @@ token. Set `DENKARD_URL=` (empty) to remove the leaderboard for everyone.
 
 ## Doesn't work yet
 
-Adding sounds, text colours, making image occlusion notes, full statistics, deck options,
-text-to-speech, pictures loaded from other websites, custom scheduling code and add-ons.
+Adding sounds, text colours, making image occlusion notes, full statistics, text-to-speech,
+pictures loaded from other websites, custom scheduling code and add-ons.
 
 ## Good to know
 

@@ -343,6 +343,33 @@ def run(procs, desk, denkard):
     check("the editor is sealed", "sandbox allow-scripts;" in csp and "script-src 'sha256-" in csp and "connect-src" not in csp and "default-src 'none'" in csp, csp)
     web("change", action="delete", cards=[got_["id"]]); web("decks"); desk.sync()
 
+    # Deck options
+    bio, sub, other = top["BIO230"]["id"], top["Lecture 1"]["id"], "1"
+    opts_ = lambda deck: web("options", deck=deck)
+    save_ = lambda deck, preset=None, values={}, limits={}, all={}, raw=False, **k: (web.raw if raw else web)("save-options", deck=deck, preset=preset or opts_(deck)["preset"], values=values, limits=limits, all=all, **k)
+    o_ = opts_(bio); first_ = next(p for p in o_["presets"] if p["id"] == o_["preset"])
+    check("options are read as Anki has them", first_["values"]["newPerDay"] == desk.col.decks.config_dict_for_deck_id(int(bio))["new"]["perDay"] and first_["values"]["learnSteps"] == "1m 10m" and o_["children"] and not opts_(sub)["children"], first_)
+    scm_ = lambda: desk.col.db.scalar("select scm from col"); scm0 = scm_()
+    plain_ = {d: desk.col.decks.config_dict_for_deck_id(int(d)) for d in (bio, other)}
+    save_(bio, name="Biology", values={"newPerDay": 7, "learnSteps": "30s 15m, 2h 1d", "leechAction": "SUSPEND", "reviewOrder": "RANDOM", "buryNew": True, "retention": 0.85, "ease": 2.3}, limits={"reviewToday": 50}, all={"fromTop": True}, children=True)
+    web("decks"); desk.sync(); got_ = desk.col.decks.config_dict_for_deck_id(int(bio)); live_ = desk.col.decks.get_deck_configs_for_update(int(bio))
+    check("desktop gets a new preset with the changes", got_["name"] == "Biology" and got_["new"]["perDay"] == 7 and [round(x, 3) for x in got_["new"]["delays"]] == [0.5, 15, 120, 1440] and got_["lapse"]["leechAction"] == 0 and got_["new"]["bury"], got_)
+    same_ = lambda a, b, skip=(): all(a[k] == b[k] for k in a if k not in ("id", "mod", "usn", "name", *skip))
+    check("everything else in it is as it was", same_(plain_[bio], got_, ("new", "lapse", "reviewOrder", "desiredRetention")) and all(plain_[bio]["lapse"][k] == got_["lapse"][k] for k in ("delays", "leechFails", "minInt", "mult")), got_)
+    check("today's limit and the whole-collection choice arrive", live_.current_deck.limits.review_today == 50 and live_.current_deck.limits.review_today_active and live_.apply_all_parent_limits)
+    check("subdecks can follow, and other decks stay as they were", desk.col.decks.config_dict_for_deck_id(int(sub))["name"] == "Biology" and desk.col.decks.config_dict_for_deck_id(1) == plain_[other])
+    check("it never forces a one-way sync", scm_() == scm0)
+    save_(bio, limits={"new": 3, "reviewToday": None}, all={"fromTop": False})
+    check("limits can be for one deck, or end", opts_(bio)["limits"] == {"new": 3, "review": None, "newToday": None, "reviewToday": None} and next(d for d in web("decks")["decks"] if d["id"] == bio)["new"] <= 3, opts_(bio)["limits"])
+    save_(bio, values={"buryReviews": True})
+    check("a limit that ended doesn't come back with the next save", opts_(bio)["limits"]["reviewToday"] is None and opts_(bio)["limits"]["new"] == 3, opts_(bio)["limits"])
+    o_ = opts_(bio)
+    refused = [save_(bio, raw=True, **k).status_code for k in ({"values": {"newPerDay": 10000}}, {"values": {"maxInterval": 0}}, {"values": {"ease": 9}}, {"values": {"retention": 0.5}}, {"values": {"learnSteps": "1x"}}, {"values": {"learnSteps": "0m"}}, {"values": {"reviewOrder": "x"}},
+               {"values": {"other": "x"}}, {"values": {"buryNew": 1}}, {"limits": {"new": -1}}, {"limits": {"desired": 1}}, {"name": "biology"}, {"preset": "77"}, {"all": {"fsrs": True}})]
+    check("values Anki would silently reset are refused", refused == [400] * 12 + [409, 400] and opts_(bio) == o_, refused)
+    save_(bio, preset=first_["id"], limits={"new": None}); save_(sub, preset=first_["id"]); web("decks"); desk.sync()
+    check("a deck can go back to another preset", desk.col.decks.config_dict_for_deck_id(int(bio))["name"] == first_["name"] and same_(plain_[bio], desk.col.decks.config_dict_for_deck_id(int(bio))))
+
     # Browsing
     find = lambda text="", **k: web("browse", text=text, **k)
     every = find(count=1000)

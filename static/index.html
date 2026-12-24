@@ -14,6 +14,7 @@
 <script src="/static/editor.js" defer></script>
 <script src="/static/add.js" defer></script>
 <script src="/static/browse.js" defer></script>
+<script src="/static/options.js" defer></script>
 <script src="/static/app.js" defer></script></head>
 <body>
 <div id="backdrop" aria-hidden="true" hidden></div>
@@ -145,6 +146,19 @@
 
 <dialog id="info-box" class="wide"><h2>Card info</h2><dl id="info-list"></dl><div class="scroll"><table id="info-log"></table></div><div class="row"><button type="button" class="close">Close</button></div></dialog>
 
+<dialog id="options-box" class="wide"><form method="dialog" novalidate><h2 id="opt-title"></h2>
+<label for="opt-preset">Preset</label><select id="opt-preset"></select>
+<div id="opt-name-line" hidden><label for="opt-name">Name of the new preset</label><input id="opt-name" maxlength="100" autocomplete="off"></div>
+<p id="opt-shared" class="dim"></p>
+<div id="opt-limits"></div>
+<div id="opt-more"></div>
+<details><summary>All decks</summary><p class="dim">These apply to your whole collection, whichever deck you're in.</p>
+<label class="tick"><input id="opt-ignoreReview" type="checkbox"><span>New cards don't count towards the review limit</span></label>
+<label class="tick"><input id="opt-fromTop" type="checkbox"><span>Limits of parent decks apply too<small class="dim">When off, only the deck you open and its subdecks count.</small></span></label>
+<p id="opt-fsrs" class="dim"></p></details>
+<label class="tick" id="opt-children-line"><input id="opt-children" type="checkbox"><span>Use this preset for all its subdecks too</span></label>
+<div class="foot"><p class="error" role="alert"></p>
+<div class="row"><button type="button" class="quiet close">Cancel</button><button type="submit">Save</button></div></div></form></dialog>
 <dialog id="custom-box" class="wide"><form method="dialog"><h2>Custom study</h2>
 <div id="custom-kinds">
 <label><input type="radio" name="kind" value="new" checked> Increase today's new card limit</label>

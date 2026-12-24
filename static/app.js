@@ -535,7 +535,7 @@ function deckMenu(d) {
   $("deck-menu-name").textContent = d.name;
   $("deck-items").replaceChildren(...(d.filtered
     ? [item("Rebuild", "", run("rebuild"), box), item("Empty", "", run("empty"), box), item("Delete (cards go back to their decks)", "", run("delete"), box)]
-    : [item("Browse cards", "", () => once(() => browser.open(d.id)), box), item("Add cards…", "", () => once(() => adding.open(d.id)), box), item("Custom study", "", () => openCustom(d.id), box), item("Unbury cards", "", run("unbury"), box)]));
+    : [item("Browse cards", "", () => once(() => browser.open(d.id)), box), item("Add cards…", "", () => once(() => adding.open(d.id)), box), item("Custom study", "", () => openCustom(d.id), box), item("Unbury cards", "", run("unbury"), box), item("Options…", "", () => options.open(d), box)]));
   $("deck-items").append(item("Offline copy…", "", () => openOffline(d), box));
   box.showModal();
 }
@@ -756,6 +756,7 @@ $("done-unbury").addEventListener("click", () => once(async () => {
 }));
 
 browser.start();
+options.start();
 
 // Log in and out
 $("login-form").addEventListener("submit", (e) => {

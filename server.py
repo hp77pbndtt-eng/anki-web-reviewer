@@ -29,9 +29,10 @@ from itertools import groupby
 from pathlib import Path
 from urllib.parse import quote, unquote
 
-from anki import scheduler_pb2, sync_pb2
+from anki import deck_config_pb2, scheduler_pb2, sync_pb2
 from anki._backend import RustBackend
 from anki.collection import Collection, SearchNode
+from anki.decks import UpdateDeckConfigs
 from anki.errors import AnkiException, CustomStudyError, FilteredDeckError, NetworkError, NotFoundError, SearchError, SyncError, SyncErrorKind
 from anki.sound import SoundOrVideoTag
 from flask import Flask, abort, jsonify, make_response, request, send_file, send_from_directory
@@ -1676,6 +1677,159 @@ def deck_action():
     return with_account(run)
 
 
+# Deck options
+# ---------------------------------------------------------------------------
+
+# What the page may change: Anki's name for it, its kind, and the lowest and highest Anki takes.
+# Anki doesn't refuse a value outside these. It quietly goes back to its default.
+OPTIONS = {
+    "newPerDay": ("new_per_day", int, 0, 9999), "reviewsPerDay": ("reviews_per_day", int, 0, 9999),
+    "learnSteps": ("learn_steps", "steps", 0, 0), "relearnSteps": ("relearn_steps", "steps", 0, 0),
+    "graduating": ("graduating_interval_good", int, 1, 36500), "easyInterval": ("graduating_interval_easy", int, 1, 36500),
+    "gather": ("new_card_gather_priority", "NEW_CARD_GATHER_PRIORITY_", 0, 0), "sort": ("new_card_sort_order", "NEW_CARD_SORT_ORDER_", 0, 0),
+    "minInterval": ("minimum_lapse_interval", int, 1, 36500), "newInterval": ("lapse_multiplier", float, 0, 1),
+    "leeches": ("leech_threshold", int, 1, 9999), "leechAction": ("leech_action", "LEECH_ACTION_", 0, 0),
+    "reviewOrder": ("review_order", "REVIEW_CARD_ORDER_", 0, 0), "newMix": ("new_mix", "REVIEW_MIX_", 0, 0), "learnMix": ("interday_learning_mix", "REVIEW_MIX_", 0, 0),
+    "buryNew": ("bury_new", bool, 0, 0), "buryReviews": ("bury_reviews", bool, 0, 0), "buryLearning": ("bury_interday_learning", bool, 0, 0),
+    "retention": ("desired_retention", float, 0.7, 0.99), "maxInterval": ("maximum_review_interval", int, 1, 36500),
+    "ease": ("initial_ease", float, 1.31, 5), "easyBonus": ("easy_multiplier", float, 1, 5),
+    "modifier": ("interval_multiplier", float, 0.5, 2), "hardInterval": ("hard_multiplier", float, 0.5, 1.3),
+    "noAutoplay": ("disable_autoplay", bool, 0, 0),
+}
+STEP = {"s": 1 / 60, "m": 1, "h": 60, "d": 1440}
+Preset = deck_config_pb2.DeckConfig
+
+
+def steps_text(steps) -> str:
+    """Steps as Anki writes them: 1m 10m 1d."""
+    def one(minutes: float) -> str:
+        seconds = round(minutes * 60)
+        for unit, size in (("d", 86400), ("h", 3600), ("m", 60)):
+            if seconds and seconds % size == 0:
+                return f"{seconds // size}{unit}"
+        return f"{seconds}s"
+    return " ".join(one(s) for s in steps)
+
+
+def read_steps(text) -> list[float]:
+    found = [re.fullmatch(r"(\d{1,5}(?:\.\d{1,3})?)([smhd]?)", w) for w in str(text).lower().replace(",", " ").split()]
+    steps = [float(m[1]) * STEP[m[2] or "m"] for m in found if m]
+    if len(steps) != len(found) or len(steps) > 30 or not all(1 / 60 <= s <= 1440 * 9999 for s in steps):
+        raise Problem(400, "Write steps like 1m 10m 1d, with s, m, h or d after each number.")
+    return steps
+
+
+def option(config, name: str):
+    field, kind, _low, _high = OPTIONS[name]
+    value = getattr(config, field)
+    if kind == "steps":
+        return steps_text(value)
+    if isinstance(kind, str):
+        return config.DESCRIPTOR.fields_by_name[field].enum_type.values_by_number[value].name.removeprefix(kind)
+    return round(value, 4) if kind is float else value
+
+
+def set_option(config, name: str, value) -> None:
+    if name not in OPTIONS:
+        raise Problem(400, "Bad request.")
+    field, kind, low, high = OPTIONS[name]
+    if kind == "steps":
+        del getattr(config, field)[:]
+        getattr(config, field).extend(read_steps(value))
+        return
+    if isinstance(kind, str):
+        names = config.DESCRIPTOR.fields_by_name[field].enum_type.values_by_name
+        if f"{kind}{value}" not in names:
+            raise Problem(400, "Bad request.")
+        value = names[f"{kind}{value}"].number
+    elif kind is bool:
+        if not isinstance(value, bool):
+            raise Problem(400, "Bad request.")
+    elif kind is int:
+        value = number({name: value}, name, low, high)
+    elif isinstance(value, bool) or not isinstance(value, (int, float)) or not low <= value <= high:
+        raise Problem(400, "Enter a percentage from 70 to 99." if name == "retention" else f"Enter a number from {low} to {high}.")
+    setattr(config, field, value)
+
+
+LIMITS = {"new": ("new", None), "review": ("review", None), "newToday": ("new_today", "new_today_active"), "reviewToday": ("review_today", "review_today_active")}
+
+
+def normal_deck(col: Collection, data: dict) -> int:
+    deck = find_deck(col, data)
+    if col.decks.is_filtered(deck):
+        raise Problem(400, "Study decks don't have these options.")
+    return deck
+
+
+@app.post("/api/options")
+def deck_options():
+    data = body()
+
+    def run(account: Account, _row) -> dict:
+        col = account.open()
+        deck = normal_deck(col, data)
+        found = col.decks.get_deck_configs_for_update(deck)
+        limits = found.current_deck.limits
+        return {
+            "preset": str(found.current_deck.config_id),
+            "presets": [{"id": str(p.config.id), "name": p.config.name, "uses": p.use_count, "values": {k: option(p.config.config, k) for k in OPTIONS}} for p in found.all_config],
+            # A limit for today only is over tomorrow, though Anki still remembers its number.
+            "limits": {k: getattr(limits, f) if limits.HasField(f) and (not live or getattr(limits, live)) else None for k, (f, live) in LIMITS.items()},
+            "ranges": {k: [low, high] for k, (_f, kind, low, high) in OPTIONS.items() if kind in (int, float)},
+            "fsrs": found.fsrs, "all": {"ignoreReview": found.new_cards_ignore_review_limit, "fromTop": found.apply_all_parent_limits},
+            "children": len(col.decks.deck_and_child_ids(deck)) > 1,
+        }
+
+    return with_account(run)
+
+
+@app.post("/api/save-options")
+def save_options():
+    """Saves only what was changed, on top of the options as they are now."""
+    data = body()
+    values, wanted, whole, name = data.get("values"), data.get("limits"), data.get("all"), data.get("name")
+    if not all(isinstance(x, dict) for x in (values, wanted, whole)) or not set(wanted) <= set(LIMITS) or not set(whole) <= {"ignoreReview", "fromTop"} \
+            or not all(isinstance(v, bool) for v in whole.values()) or not (name is None or isinstance(name, str) and 0 < len(name.strip()) <= 100):
+        raise Problem(400, "Bad request.")
+
+    def run(account: Account, row) -> dict:
+        col = account.open()
+        deck = normal_deck(col, data)
+        found = col.decks.get_deck_configs_for_update(deck)
+        preset = next((p.config for p in found.all_config if str(p.config.id) == data.get("preset")), None)
+        if not preset:
+            raise Problem(409, "That preset was deleted on another device. Close this and open the options again.")
+        if name is not None:
+            if any(p.config.name.lower() == name.strip().lower() for p in found.all_config):
+                raise Problem(400, "Another preset already has that name.")
+            preset = Preset(name=name.strip(), config=preset.config)
+        for key, value in values.items():
+            set_option(preset.config, key, value)
+        limits = found.current_deck.limits
+        for field, live in LIMITS.values():
+            if live and not getattr(limits, live):
+                limits.ClearField(field)  # sending back an old day's number would start it again
+        for key, value in wanted.items():
+            field, live = LIMITS[key]
+            if value is None:
+                limits.ClearField(field)
+            else:
+                setattr(limits, field, number(wanted, key, 0, 9999))
+            if live:
+                setattr(limits, live, value is not None)
+        children = data.get("children") is True
+        col.decks.update_deck_configs(UpdateDeckConfigs(
+            target_deck_id=deck, configs=[preset], limits=limits, card_state_customizer=found.card_state_customizer,
+            mode=deck_config_pb2.UPDATE_DECK_CONFIGS_MODE_APPLY_TO_CHILDREN if children else deck_config_pb2.UPDATE_DECK_CONFIGS_MODE_NORMAL,
+            new_cards_ignore_review_limit=whole.get("ignoreReview", found.new_cards_ignore_review_limit), apply_all_parent_limits=whole.get("fromTop", found.apply_all_parent_limits),
+            fsrs=found.fsrs, fsrs_health_check=found.fsrs_health_check, fsrs_reschedule=False))
+        changed(account, undoable=False)
+        return deck_list(account, row)
+
+    return with_account(run)
+
+
 @app.post("/api/undo")
 def undo():
     data = body()
@@ -1747,7 +1901,7 @@ EDITOR_CSP = (
     "sandbox allow-scripts; default-src 'none'; script-src 'sha256-" + base64.b64encode(hashlib.sha256(re.search(rb"<script>(.*?)</script>", EDITOR, re.S)[1]).digest()).decode()
     + f"'; style-src 'unsafe-inline'; img-src {PUBLIC_URL} data: blob:; form-action 'none'; base-uri {PUBLIC_URL}; frame-ancestors {PUBLIC_URL}"
 )
-SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "editor.js", "add.js", "browse.js", "manifest.webmanifest", "icon.png")
+SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "editor.js", "add.js", "browse.js", "options.js", "manifest.webmanifest", "icon.png")
 VERSION = hashlib.sha256(FRAME + EDITOR + b"".join((HERE / "static" / n).read_bytes() for n in (*SHELL, "index.html", "sw.js"))).hexdigest()[:12]
 INDEX = re.sub(r'(/static/[\w.]+)"', rf'\1?v={VERSION}"', (HERE / "static" / "index.html").read_text("utf-8")).encode()
 WORKER = (HERE / "static" / "sw.js").read_text("utf-8").replace("[[VERSION]]", VERSION).replace(
