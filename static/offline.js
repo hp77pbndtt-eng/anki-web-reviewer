@@ -18,12 +18,13 @@ const offline = (() => {
 
   // Storage
   const opened = new Promise((resolve, reject) => {
-    const req = indexedDB.open("reviews", 2);
+    const req = indexedDB.open("reviews", 3);
     req.onupgradeneeded = (e) => {
       const db = req.result;
       if (e.oldVersion === 1) { db.deleteObjectStore("decks"); db.deleteObjectStore("cards"); } // unsent answers stay
-      else for (const [name, key] of [["answers", "at"], ["meta", "key"]]) db.createObjectStore(name, { keyPath: key });
-      for (const name of ["decks", "cards", "places", "files"]) db.createObjectStore(name, { keyPath: "id" });
+      if (e.oldVersion < 1) for (const [name, key] of [["answers", "at"], ["meta", "key"]]) db.createObjectStore(name, { keyPath: key });
+      if (e.oldVersion < 2) for (const name of ["decks", "cards", "places", "files"]) db.createObjectStore(name, { keyPath: "id" });
+      db.createObjectStore("notes", { keyPath: "id" }); // added here, not sent yet
     };
     req.onsuccess = () => { req.result.onversionchange = () => req.result.close(); resolve(req.result); };
     req.onblocked = () => reject(new Error("an older version of this site is open in another tab"));
@@ -414,6 +415,30 @@ const offline = (() => {
 
   // Sending answers
   const waiting = async () => (await all("answers").catch(() => [])).filter((a) => a.user === user);
+  // Notes added here that aren't on the server yet, oldest first.
+  const notes = async () => (await all("notes").catch(() => [])).filter((n) => n.user === user).sort((a, b) => a.at - b.at);
+  const addNote = (note) => put("notes", { ...note, user, at: clock() });
+  const dropNote = (id) => tx("notes", "readwrite", (s) => s.delete(id));
+
+  // A note the server refuses stays here with the reason, so nothing that was typed is lost.
+  async function sendNotes() {
+    let refused = 0;
+    for (const note of await notes()) {
+      if (note.problem) continue;
+      const { id, type, deck, tags, fields } = note;
+      try {
+        await api("add", { id, type, deck, tags, fields });
+        await dropNote(id);
+      } catch (err) {
+        if (err.code === "offline" || err.code === "login") throw err;
+        if (err.code === "sync") break; // the sync server is down; try again later
+        await put("notes", { ...note, problem: err.message });
+        refused++;
+      }
+    }
+    return refused;
+  }
+
   let sending = null;
   function flush() {
     sending ??= (async () => {
@@ -427,12 +452,13 @@ const offline = (() => {
         kept += reply.kept;
       }
       if (kept || skipped) for (const id of (await load())[0].keys()) stale.add(id);
-      return { kept, skipped };
+      return { kept, skipped, refused: await sendNotes() };
     })().finally(() => { sending = null; });
     return sending;
   }
 
-  // Someone else's cards never stay on the device. Their unsent answers do: only card numbers and ratings.
+  // Someone else's saved cards never stay on the device. Their unsent answers and notes do, and
+  // show again only when they log back in.
   async function setUser(name) {
     await ready;
     if (name === user) return;
@@ -464,7 +490,7 @@ const offline = (() => {
   const forget = quiet((key) => tx("meta", "readwrite", (s) => s.delete(`kept-${key}`)));
 
   return {
-    ready, clock, setClock, save, keep, keepAll, refresh, note, adopt, answer, undo, next, compare, flush, waiting, has, about, remember, recall, forget,
+    ready, clock, setClock, save, keep, keepAll, refresh, note, adopt, answer, undo, next, compare, flush, waiting, notes, addNote, dropNote, has, about, remember, recall, forget,
     list: async () => list().catch(() => []), remove: quiet(remove), removeAll: quiet(removeAll), stale: (id) => stale.add(id), setUser: quiet(setUser), wipe: quiet(wipe),
   };
 })();

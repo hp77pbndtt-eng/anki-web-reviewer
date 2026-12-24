@@ -16,7 +16,7 @@ class ApiError extends Error {
 }
 
 const NO_CONNECTION = "Can't connect right now. Check your connection and try again.";
-const QUICK = ["study", "answer", "compare", "undo", "act"]; // give up on these soon, so reviews can go on offline
+const QUICK = ["study", "answer", "compare", "undo", "act", "adding", "add", "add-check"]; // give up on these soon, to go on offline
 
 async function api(path, data = {}) {
   let res, reply;
@@ -48,9 +48,11 @@ async function reachable() {
 }
 
 async function sendWaiting() {
-  const { skipped } = await offline.flush();
+  const { skipped, refused } = await offline.flush();
+  adding.showWaiting();
+  if (refused) held = `${refused === 1 ? "A note you added offline wasn't" : `${refused} notes you added offline weren't`} accepted. Press Add to see why.`;
   if (skipped) {
-    held = `${skipped} offline ${skipped === 1 ? "review wasn't" : "reviews weren't"} used, because ${skipped === 1 ? "that card was" : "those cards were"} reviewed later, suspended or removed on another device.`;
+    held = `${held ? `${held} ` : ""}${skipped} offline ${skipped === 1 ? "review wasn't" : "reviews weren't"} used, because ${skipped === 1 ? "that card was" : "those cards were"} reviewed later, suspended or removed on another device.`;
   }
 }
 
@@ -127,10 +129,11 @@ async function openDecks(sync = false) {
   } catch (err) {
     if (err.code !== "offline" || !saved.length) throw err;
     away = true;
-    const n = (await offline.waiting()).length;
+    const n = (await offline.waiting()).length, m = (await offline.notes()).length;
+    const waiting = [n && `${n} ${n === 1 ? "review" : "reviews"}`, m && `${m} new ${m === 1 ? "note" : "notes"}`].filter(Boolean).join(" and ");
     showDecks({ decks: saved, today: "", local: true });
     extras();
-    notice(`You're offline. These decks are saved on this device.${n ? ` ${n} ${n === 1 ? "review" : "reviews"} will be sent when you're back online.` : ""}`);
+    notice(`You're offline. These decks are saved on this device.${waiting ? ` ${waiting} will be sent when you're back online.` : ""}`);
   }
 }
 
@@ -378,6 +381,7 @@ $("undo").addEventListener("click", undo);
 for (const id of ["back", "done-back"]) $(id).addEventListener("click", () => once(() => openDecks()));
 $("sync").addEventListener("click", () => once(() => openDecks(true)));
 $("settings").addEventListener("click", () => settings.open(leaderboard));
+$("add").addEventListener("click", () => once(() => adding.open()));
 addEventListener("keydown", (e) => {
   if (isUndo(e) && !$("study").hidden && !document.querySelector("dialog[open]")) {
     e.preventDefault();
@@ -390,7 +394,9 @@ addEventListener("keydown", (e) => {
     key(`flag${e.key}`);
     return;
   }
-  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat || $("study").hidden) return;
+  if (e.metaKey || e.ctrlKey || e.altKey || e.repeat) return;
+  if (e.key === "a" && !$("decks").hidden) { e.preventDefault(); once(() => adding.open()); return; }
+  if ($("study").hidden) return;
   // Let Space and Enter press a button that has keyboard focus.
   if ((e.key === " " || e.key === "Enter") && e.target.closest?.("button")) return;
   if (e.key === " ") e.preventDefault();
@@ -473,7 +479,7 @@ function deckMenu(d) {
   $("deck-menu-name").textContent = d.name;
   $("deck-items").replaceChildren(...(d.filtered
     ? [item("Rebuild", "", run("rebuild"), box), item("Empty", "", run("empty"), box), item("Delete (cards go back to their decks)", "", run("delete"), box)]
-    : [item("Custom study", "", () => openCustom(d.id), box), item("Unbury cards", "", run("unbury"), box)]));
+    : [item("Add cards…", "", () => once(() => adding.open(d.id)), box), item("Custom study", "", () => openCustom(d.id), box), item("Unbury cards", "", run("unbury"), box)]));
   $("deck-items").append(item("Offline copy…", "", () => openOffline(d), box));
   box.showModal();
 }
@@ -709,6 +715,7 @@ $("login-form").addEventListener("submit", (e) => {
 });
 $("logout").addEventListener("click", () => once(async () => {
   await sendWaiting(); // if this fails, stay logged in and keep the reviews
+  if ((await offline.notes()).length) throw new ApiError("Some notes you added haven't reached the server. Press Add to fix or delete them, then log out.");
   await api("logout");
   await offline.wipe();
   settings.reset();

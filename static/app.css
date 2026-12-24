@@ -122,6 +122,11 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 .buttons{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}input[type=range]{padding:0;border:0;accent-color:var(--accent)}
 .page header h1{margin-right:auto}
 
+/* Adding cards */
+.pair{display:grid;grid-template-columns:1fr 1fr;gap:0 12px}.pair>div{min-width:0}.pair label{margin-top:4px}
+#add-said{min-height:1.5em;margin:8px 0 0;color:var(--due)}#add-found:empty{display:none}#add-found{margin:0 0 8px}#add-found button{font-weight:400;padding:6px 12px;min-height:38px;overflow-wrap:anywhere}
+#add-waiting h3{font-size:14px;color:var(--dim);font-weight:600;margin:20px 0 4px}#add-list li{display:flex;align-items:center;gap:8px;padding:8px 0}#add-list div{flex:1;min-width:0;overflow-wrap:anywhere}#add-list small{display:block}#add-list button{flex:none;font-weight:400;padding:6px 12px}
+
 /* Denkard Games */
 #games{margin-top:20px;border-top:1px solid var(--line);padding-top:12px}#games p{margin:6px 0}#games a{color:inherit}
 #games-head{display:flex;align-items:center;gap:4px;min-height:44px}#games-head h2{font-size:16px;margin:0 auto 0 0}#games-head [aria-pressed=true]{background:var(--soft)}

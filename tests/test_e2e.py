@@ -300,6 +300,26 @@ def run(procs, desk, denkard):
     web("decks"); desk.sync()
     check("unbury works", desk.col.get_card(buried).queue not in (-2, -3))
 
+    # Adding notes
+    opts = web("adding")
+    kinds_ = {t["name"]: t for t in opts["types"]}
+    check("note types and decks can be chosen", kinds_["Basic"]["fields"] == ["Front", "Back"] and kinds_["Cloze"]["cloze"] and "Image Occlusion" not in kinds_
+          and top["BIO230"]["id"] in [d["id"] for d in opts["decks"]] and "week1" in opts["tags"] and opts["type"] in [t["id"] for t in opts["types"]], opts)
+    new = lambda n, kind, fields, **k: {"id": f"web{n:024x}", "type": kinds_[kind]["id"], "deck": top["BIO230"]["id"], "fields": fields, "tags": "", **k}
+    first_ = new(1, "Basic", ["Added on the web<br>a &lt; b", "yes"], tags="week2 week2 exam")
+    total = web("decks")["unsynced"], desk.col.card_count()
+    check("a note is added once, even if it's sent twice", [web("add", **first_), web("add", **first_)] == [{"cards": 1}] * 2)
+    check("a cloze note makes a card per number", web("add", **new(2, "Cloze", ["{{c1::A}} pairs with {{c2::T}}", ""])) == {"cards": 2})
+    check("the same first field is noticed", web("add-check", type=kinds_["Basic"]["id"], text=first_["fields"][0])["same"] and not web("add-check", type=kinds_["Basic"]["id"], text="Something new")["same"])
+    refused = [web.raw("add", **n) for n in (new(3, "Basic", ["", "x"]), new(4, "Cloze", ["no cloze", ""]), new(5, "Basic", ["one field"]), new(6, "Basic", ["x", "y"], deck="12345"),
+                                               new(7, "Basic", ["x", "y"], type="999"), new(8, "Basic", ["x", "y"], id="' or 1"), new(9, "Basic", ["x", 5]))]
+    check("notes that can't be added say why", [r.status_code for r in refused] == [400, 400, 409, 409, 409, 400, 400] and all(r.json()["code"] == "add" and r.json()["error"] for r in refused), [r.text for r in refused])
+    web("decks"); desk.sync()
+    got_ = desk.col.get_note(desk.col.find_notes('"Added on the web"')[0]) if desk.col.find_notes('"Added on the web"') else desk.col.get_note(desk.col.find_notes("tag:week2")[0])
+    check("desktop gets the new notes, in the right deck", desk.col.card_count() == total[1] + 3 and got_.fields == first_["fields"] and sorted(got_.tags) == ["exam", "week2"]
+          and desk.col.decks.name(got_.cards()[0].did) == "BIO230", (desk.col.card_count(), total, got_.fields, got_.tags))
+    desk.col.remove_notes([got_.id, desk.col.find_notes("pairs with T")[0] if desk.col.find_notes("pairs with T") else desk.col.db.scalar("select id from notes where guid = ?", f"web{2:024x}")]); desk.sync(); web("decks", sync=True)
+
     # Custom study
     opts = web("custom-options", deck=top["BIO230"]["id"])
     check("custom study offers counts and tags", opts["new"] > 0 and "week1" in [x["name"] for x in opts["tags"]], opts)

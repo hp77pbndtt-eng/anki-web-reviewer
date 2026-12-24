@@ -22,6 +22,17 @@ date, resetting and card info. Their keys match Anki's: E edit, R replay, Ctrl+1
 `*` mark, `-` bury card, `=` bury note, `@` suspend card, `!` suspend note, I info, M More,
 U undo. Undo covers everything except custom study and the deck options.
 
+## Adding cards
+
+**Add** on the deck list, or the A key there: choose a note type and deck, fill in the fields and
+tags. What's typed shows on the card as written. **Make cloze** hides the selected words
+(Ctrl+Shift+C or ⌘⇧C), and Ctrl+Enter or ⌘Enter adds the note. A note that isn't finished is kept
+on the device. Image occlusion notes can't be made here.
+
+It works without a connection once it has been opened with one. Notes wait on the device and are
+added on the next visit online, never twice. If one is refused, for example because its deck was
+deleted, it stays under **Add** with the reason.
+
 ## Offline
 
 Opening a deck saves everything due today in it on that device, with up to 200 MB of pictures
@@ -42,8 +53,8 @@ deck; the person is told how many.
   start with `~`.
 - Cards added or changed on other devices show up after the next visit with a connection.
 - Safari may clear saved data after a week without a visit, unless the site was added to the
-  home screen. Unsent answers would be lost with it.
-- Logging out sends waiting answers, then deletes the saved cards from the device.
+  home screen. Unsent answers and notes would be lost with it.
+- Logging out sends waiting answers and notes, then deletes the saved cards from the device.
 - It needs HTTPS (or localhost), because browsers require that for offline sites.
 
 ## Settings
@@ -53,8 +64,8 @@ Choices are kept in the collection's own settings, so they sync to the person's 
 
 - **Review heatmap** and **Denkard leaderboard**, under the deck list.
 - **Look:** a background colour or picture, a button colour, and the size of cards. The picture
-  stays on the device it was chosen on and is never uploaded. It can be kept off the review page. Note types with a background of
-  their own keep it.
+  stays on the device it was chosen on and is never uploaded. It can be kept off the review page.
+  Note types with a background of their own keep it.
 
 ## Heatmap
 
@@ -77,7 +88,7 @@ token. Set `DENKARD_URL=` (empty) to remove the leaderboard for everyone.
 
 ## Doesn't work yet
 
-Adding cards, searching or browsing cards, full statistics, deck options,
+Searching or browsing cards, adding pictures, formatting buttons, full statistics, deck options,
 text-to-speech, pictures loaded from other websites, custom scheduling code and add-ons.
 
 ## Good to know

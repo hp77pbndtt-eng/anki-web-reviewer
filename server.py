@@ -1235,6 +1235,90 @@ def edit_note():
     return with_account(run)
 
 
+# Adding notes
+# ---------------------------------------------------------------------------
+
+CLOZE, IMAGE_OCCLUSION = 1, 6  # numbers Anki uses in note types
+EMPTY_FIRST, SAME_FIRST = 1, 2  # results of Note.fields_check()
+
+
+@app.post("/api/adding")
+def adding():
+    """The note types, decks and tags to choose from."""
+    body()
+
+    def run(account: Account, _row) -> dict:
+        col = account.open()
+        types = [col.models.get(t.id) for t in col.models.all_names_and_ids()]
+        # Image occlusion needs its own drawing tool, so it isn't offered.
+        types = [{"id": str(t["id"]), "name": t["name"], "cloze": t["type"] == CLOZE, "fields": [f["name"] for f in t["flds"]]}
+                 for t in types if t.get("originalStockKind") != IMAGE_OCCLUSION]
+        usual = col.defaults_for_adding(current_review_card=None)
+        kind = str(usual.notetype_id)
+        return {"types": types, "decks": [{"id": str(d.id), "name": d.name} for d in col.decks.all_names_and_ids(include_filtered=False)],
+                "type": kind if any(t["id"] == kind for t in types) else types[0]["id"], "deck": str(usual.deck_id), "tags": col.tags.all()[:5000]}
+
+    return with_account(run)
+
+
+def find_type(col: Collection, data: dict) -> dict:
+    kind = str(data.get("type", ""))
+    found = col.models.get(int(kind)) if kind.isdigit() else None
+    if not found:
+        raise Problem(409, "That note type is no longer there. Choose another.", "add")
+    return found
+
+
+@app.post("/api/add-check")
+def add_check():
+    """Whether another note of this type already has the same first field."""
+    request.max_content_length = 1024 * 1024
+    data = body()
+
+    def run(account: Account, _row) -> dict:
+        col = account.open()
+        note = col.new_note(find_type(col, data))
+        note.fields[0] = str(data.get("text", ""))
+        return {"same": note.fields_check() == SAME_FIRST}
+
+    return with_account(run)
+
+
+@app.post("/api/add")
+def add_note():
+    """Adds a note. The page chooses its id, so a note that's sent again isn't added twice."""
+    request.max_content_length = 1024 * 1024
+    data = body()
+    ident, fields, tags = data.get("id"), data.get("fields"), data.get("tags")
+    if not isinstance(ident, str) or not re.fullmatch(r"web[0-9a-f]{24}", ident) or not isinstance(tags, str) \
+            or not isinstance(fields, list) or not all(isinstance(f, str) for f in fields):
+        raise Problem(400, "Bad request.", "add")
+
+    def run(account: Account, _row) -> dict:
+        col = account.open()
+        before = col.db.scalar("select id from notes where guid = ?", ident)
+        if before:
+            return {"cards": col.db.scalar("select count() from cards where nid = ?", before)}
+        kind, deck = find_type(col, data), str(data.get("deck", ""))
+        found = col.decks.get(int(deck), default=False) if deck.isdigit() else None
+        if not found or found["dyn"]:
+            raise Problem(409, "That deck is no longer there. Choose another.", "add")
+        if len(fields) != len(kind["flds"]):
+            raise Problem(409, "This note type's fields have changed. Close this box, open it again, and check your text.", "add")
+        note = col.new_note(kind)
+        note.guid, note.fields = ident, list(fields)
+        note.set_tags_from_str(tags)
+        if note.fields_check() == EMPTY_FIRST:
+            raise Problem(400, "The first field can't be empty.", "add")
+        if kind["type"] == CLOZE and not note.cloze_numbers_in_fields():
+            raise Problem(400, "This note type needs at least one cloze deletion.", "add")
+        col.add_note(note, int(deck))
+        changed(account, undoable=False)
+        return {"cards": len(note.card_ids())}
+
+    return with_account(run)
+
+
 @app.post("/api/info")
 def card_info():
     data = body()
@@ -1406,7 +1490,7 @@ def build_frame() -> bytes:
 
 
 FRAME = build_frame()
-SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "manifest.webmanifest", "icon.png")
+SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "add.js", "manifest.webmanifest", "icon.png")
 VERSION = hashlib.sha256(FRAME + b"".join((HERE / "static" / n).read_bytes() for n in (*SHELL, "index.html", "sw.js"))).hexdigest()[:12]
 INDEX = re.sub(r'(/static/[\w.]+)"', rf'\1?v={VERSION}"', (HERE / "static" / "index.html").read_text("utf-8")).encode()
 WORKER = (HERE / "static" / "sw.js").read_text("utf-8").replace("[[VERSION]]", VERSION).replace(
