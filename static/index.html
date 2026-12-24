@@ -8,6 +8,7 @@
 <meta name="apple-mobile-web-app-title" content="Anki reviews">
 <link rel="stylesheet" href="/static/app.css">
 <script src="/static/offline.js" defer></script>
+<script src="/static/heatmap.js" defer></script>
 <script src="/static/app.js" defer></script></head>
 <body>
 <p id="notice" role="status" hidden></p>
@@ -32,7 +33,14 @@
 <ul id="deck-list"></ul>
 <p id="no-decks" hidden>No decks yet. Add some in the Anki app and sync.</p>
 <p id="today" class="dim"></p>
-<p id="saved" class="dim" hidden></p>
+<section id="heat" hidden aria-label="Review heatmap">
+<div id="heat-head"><button id="heat-back" class="plain" aria-label="Year before">‹</button><h2 id="heat-year"></h2><button id="heat-on" class="plain" aria-label="Year after">›</button></div>
+<div id="heat-scroll"><div id="heat-grid" role="group" tabindex="0"></div></div>
+<p id="heat-day" role="status"></p>
+<p id="heat-key" class="dim" aria-hidden="true"><span>Reviews</span><i class="p0"></i><i class="p1"></i><i class="p2"></i><i class="p3"></i><i class="p4"></i><span>Due</span><i class="f1"></i><i class="f2"></i><i class="f3"></i><i class="f4"></i></p>
+<dl id="heat-facts"></dl>
+</section>
+<div id="offline-line"><p id="saved" class="dim" role="status"></p><button id="offline" class="quiet">Offline copy…</button></div>
 <footer><span class="dim">Logged in as <span id="who"></span></span> <button id="logout" class="plain">Log out</button> <a id="source" hidden>Source code</a></footer>
 </main>
 
@@ -58,6 +66,13 @@
 <dialog id="menu" aria-label="More"><div class="flags" role="group" aria-label="Flag"></div><div id="menu-items"></div></dialog>
 
 <dialog id="deck-menu"><h2 id="deck-menu-name"></h2><div id="deck-items"></div></dialog>
+
+<dialog id="offline-box"><form method="dialog"><h2 id="offline-name"></h2>
+<p id="offline-about" class="dim"></p>
+<div id="offline-amounts" role="radiogroup" aria-labelledby="offline-name"></div>
+<label class="tick"><input id="offline-media" type="checkbox" checked> Include pictures and sounds</label>
+<p id="offline-space" class="dim"></p>
+<div class="row"><button type="button" id="offline-remove" class="quiet">Remove</button><button type="button" class="quiet close">Cancel</button><button type="submit">Save</button></div></form></dialog>
 
 <dialog id="edit-box" class="wide"><form method="dialog"><h2>Edit note</h2>
 <p class="dim">Formatting shows as HTML codes, such as &lt;b&gt;bold&lt;/b&gt;.</p>

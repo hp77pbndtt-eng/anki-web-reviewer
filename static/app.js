@@ -121,21 +121,39 @@ async function openDecks(sync = false) {
     away = false;
     await offline.setUser(data.user);
     showDecks(data);
-    await offline.refresh(data.media, new Set(data.decks.map((d) => d.id)));
+    await offline.refresh(data.media, data.decks);
     showSaved();
+    showHeat();
   } catch (err) {
     if (err.code !== "offline" || !saved.length) throw err;
     away = true;
     const n = (await offline.waiting()).length;
     showDecks({ decks: saved, today: "", local: true });
+    showHeat();
     notice(`You're offline. These decks are saved on this device.${n ? ` ${n} ${n === 1 ? "review" : "reviews"} will be sent when you're back online.` : ""}`);
   }
 }
 
+const AMOUNTS = new Map([["today", "Due today"], ["3", "Next 3 days"], ["7", "Next 7 days"], ["14", "Next 14 days"], ["all", "Every card"]]);
+const bytes = (n) => (n < 1e6 ? `${Math.max(1, Math.round(n / 1e3))} KB` : n < 1e9 ? `${(n / 1e6).toFixed(n < 1e7 ? 1 : 0)} MB` : `${(n / 1e9).toFixed(1)} GB`);
+let progress = "";
+
 async function showSaved() {
-  const names = away ? [] : (await offline.list()).map((d) => d.name);
-  $("saved").hidden = !names.length;
-  $("saved").textContent = `Saved for offline: ${names.join(", ")}`;
+  $("offline").hidden = away;
+  if (away) return;
+  const { choice, decks } = await offline.about(), what = (d) => AMOUNTS.get(String(d.amount)).toLowerCase();
+  const names = decks.map((d) => `${d.name.replaceAll("::", " › ")} (${what(d)})`);
+  $("saved").textContent = progress || (choice ? `Saved for offline: all decks, ${what(choice)}` : names.length ? `Saved for offline: ${names.join(", ")}` : "Decks you open are saved for offline.");
+}
+
+// The last numbers are shown again without a connection, with the reviews made since.
+async function showHeat() {
+  let data = null;
+  if (!away) {
+    try { data = await api("stats"); offline.remember("stats", data); } catch (err) { if (err.code !== "offline") console.warn("heatmap:", err); }
+  }
+  data ??= await offline.recall("stats");
+  if (!$("decks").hidden) heatmap.show(data, away ? await offline.waiting() : []);
 }
 
 function showDecks(data) {
@@ -144,12 +162,13 @@ function showDecks(data) {
     $("who").textContent = data.user;
   }
   document.querySelector("#decks footer").hidden = !!data.local;
+  $("decks").classList.toggle("local", !!data.local);
   showSaved();
   $("today").textContent = data.today;
   if (!data.local) $("source").hidden = !data.source;
   if (data.source) $("source").href = data.source;
   $("deck-list").replaceChildren(...data.decks.map((d) => {
-    const li = document.createElement("li"), b = document.createElement("button");
+    const li = Object.assign(document.createElement("li"), { deck: d }), b = document.createElement("button");
     b.className = "deck";
     b.style.setProperty("--level", d.level - 1);
     b.setAttribute("aria-label", `${d.name}: ${d.new} new, ${d.learn} learning, ${d.review} due`);
@@ -297,7 +316,7 @@ const rate = (rating) => once(async () => {
     if (!away && !card.local) {
       try {
         const data = await api("answer", { card: card.id, reps: card.reps, nonce: card.nonce, rating, ms, at });
-        if (!data.changed) offline.note(card.id, data.back, at);
+        if (!data.changed) offline.note(card.id, data, at);
         return showCard(data);
       } catch (err) {
         if (err.code !== "offline" || !(await offline.has(deck.id))) throw err;
@@ -436,24 +455,92 @@ function openMenu() {
   $("menu").showModal();
 }
 
-async function deckMenu(d) {
-  const saved = await offline.deck(d.id);
+function deckMenu(d) {
   const box = $("deck-menu"), run = (action) => () => once(async () => { showDecks(await api("deck", { deck: d.id, action })); });
   $("deck-menu-name").textContent = d.name;
   $("deck-items").replaceChildren(...(d.filtered
     ? [item("Rebuild", "", run("rebuild"), box), item("Empty", "", run("empty"), box), item("Delete (cards go back to their decks)", "", run("delete"), box)]
     : [item("Custom study", "", () => openCustom(d.id), box), item("Unbury cards", "", run("unbury"), box)]));
-  $("deck-items").append(saved
-    ? item(`Remove offline copy (${saved.ids.length} cards, ${(saved.size / 1e6).toFixed(1)} MB)`, "", () => once(async () => { await offline.remove(d.id); showSaved(); }), box)
-    : item("Save for offline", "", () => once(async () => {
-      notice(`Saving ${d.name}…`);
-      await offline.save(d.id, media, { used: true, force: true });
-      const done = await offline.deck(d.id);
-      notice(done ? "" : `Couldn't save ${d.name}. Try again.`);
-      if (done) toast(done.left ? `Saved, except ${done.left} files that didn't fit or are missing` : "Saved for offline");
-      showSaved();
-    }), box));
+  $("deck-items").append(item("Offline copy…", "", () => openOffline(d), box));
   box.showModal();
+}
+
+// Offline copies: how much of one deck, or of all of them, to keep on this device.
+let keeping = null;
+const openOffline = (d) => once(async () => {
+  const { choice, decks } = await offline.about(), saved = d ? decks.find((x) => x.id === d.id) : choice;
+  const tops = [...$("deck-list").querySelectorAll("li")].map((li) => li.deck).filter((x) => x.level === 1);
+  keeping = { deck: d, list: d ? [d] : tops, amount: saved?.amount ?? "today" };
+  $("offline-name").textContent = d ? `Offline copy of ${d.name}` : "Offline copy of all decks";
+  $("offline-about").textContent = d?.filtered ? "A study deck is saved as it is now." : "Reviews need no connection for as long as you choose here. The copy updates whenever you open this page.";
+  $("offline-media").checked = saved?.media ?? true;
+  $("offline-remove").hidden = d ? !saved : !decks.length;
+  $("offline-remove").textContent = d ? "Remove" : "Remove all";
+  $("offline-space").textContent = "";
+  const amounts = [...AMOUNTS].filter(([a]) => !d?.filtered || a === "today");
+  const label = ([amount, name], size) => {
+    const row = document.createElement("label"), pick = Object.assign(document.createElement("input"), { type: "radio", name: "amount", value: amount, checked: amount === String(keeping.amount) });
+    row.append(pick, Object.assign(document.createElement("span"), { textContent: d?.filtered ? "All its cards" : name }), Object.assign(document.createElement("small"), { className: "dim", textContent: size }));
+    return row;
+  };
+  const show = (sizes) => {
+    keeping.amount = document.querySelector("[name=amount]:checked")?.value ?? keeping.amount;
+    const media = $("offline-media").checked;
+    $("offline-amounts").replaceChildren(...amounts.map((a) => {
+      const s = sizes?.find((x) => String(x.amount) === a[0]);
+      return label(a, s ? `${s.cards.toLocaleString()} ${s.cards === 1 ? "card" : "cards"}, ${bytes(s.text + (media ? s.media : 0))}` : sizes ? "" : "…");
+    }));
+  };
+  show();
+  openBox("offline-box");
+  const mine = keeping;
+  const [reply, space] = await Promise.all([api("sizes", d ? { deck: d.id } : {}), navigator.storage?.estimate?.().catch(() => null)]);
+  if (keeping !== mine) return;
+  mine.sizes = reply.sizes;
+  mine.show = () => show(reply.sizes);
+  mine.show();
+  if (space?.quota) $("offline-space").textContent = `About ${bytes(space.quota - space.usage)} free for this site on this device.`;
+});
+$("offline-media").addEventListener("change", () => keeping?.show?.());
+$("offline").addEventListener("click", () => openOffline(null));
+$("offline-remove").addEventListener("click", () => {
+  const { deck: d } = keeping;
+  $("offline-box").close();
+  once(async () => {
+    await (d ? offline.remove(d.id) : offline.removeAll());
+    if (d && (await offline.about()).choice) await offline.keepAll(null); // otherwise it would come back
+    showSaved();
+    toast("Removed from this device");
+  });
+});
+$("offline-box").querySelector("form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const value = document.querySelector("[name=amount]:checked").value, amount = Number(value) || value, files = $("offline-media").checked, { deck: d, list } = keeping;
+  $("offline-box").close();
+  keepOffline(d, list, amount, files);
+});
+
+// Runs in the background, so reviewing can go on meanwhile.
+async function keepOffline(d, list, amount, files) {
+  const say = (text) => { progress = text; showSaved(); };
+  try {
+    if (!d) await offline.keepAll({ amount, media: files });
+    let left = 0;
+    for (const [i, x] of list.entries()) {
+      const name = `${x.name}${list.length > 1 ? ` (deck ${i + 1} of ${list.length})` : ""}`;
+      say(`Saving ${name}…`);
+      await offline.keep(x.id, media, { amount, files, progress: (kind, n, all) => say(`Saving ${name}: ${n.toLocaleString()} of ${all.toLocaleString()} ${kind === "cards" ? "cards" : "pictures and sounds"}`) });
+      const now = (await offline.about()).decks.find((y) => y.id === x.id);
+      if (!now?.done) throw new ApiError("Some reviews are still waiting to be sent. Try again in a moment.");
+      left += now.left;
+    }
+    say("");
+    toast(left ? `Saved, except ${left} ${left === 1 ? "file" : "files"} that couldn't be downloaded` : "Saved for offline");
+  } catch (err) {
+    say("");
+    if (err.code === "login") failed(err);
+    else notice(`The offline copy isn't finished. ${err.message} It carries on the next time you open the deck list.`);
+  }
 }
 
 // Boxes with a form stay open, showing the reason, if saving fails.

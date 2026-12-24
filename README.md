@@ -24,24 +24,32 @@ U undo. Undo covers everything except custom study and the deck options.
 
 ## Offline
 
-Opening a deck saves its next 300 cards, with up to 200 MB of pictures and sounds, on that
-device. The ten most recent decks are kept. The ⋯ button beside a deck saves it without
-opening it, or removes the copy. If the connection drops, reviewing carries on with the saved
-cards, and the site opens without a connection too.
+Opening a deck saves everything due today in it on that device, with up to 200 MB of pictures
+and sounds. The ten most recent decks are kept. **Offline copy…** under the deck list, or in the
+⋯ menu beside one deck, keeps more: the next 3, 7 or 14 days, or every card, with or without
+pictures and sounds. It shows the space each choice needs first. If the connection drops,
+reviewing carries on with the saved cards, and the site opens without a connection too.
 
-Offline answers are sent the next time the site is open with a connection. The server replays
-them through Anki's own scheduler with the times they were made, so they are never counted
-twice. An offline answer isn't used if the card was reviewed later on another device, or was
-suspended, deleted or moved in or out of a filtered deck; the person is told how many.
+On later days the device works out what's due by itself, with each deck's daily limits. Offline
+answers are sent the next time the site is open with a connection. The server replays them through
+Anki's own scheduler as if on the day each was made, so the result is the same as reviewing on
+that day in Anki, and they are never counted twice. An offline answer isn't used if the card was
+reviewed later on another device, or was suspended, deleted or moved in or out of a filtered
+deck; the person is told how many.
 
 - Editing, flags, burying, card info and custom study need a connection.
-- Until answers are sent, the device only estimates when learning cards come back.
-- Answers from before the day changes (4 a.m. by default) but sent after are scheduled as if
-  made on the later day.
+- Until answers are sent, the device only estimates when cards come back. Estimated intervals
+  start with `~`.
+- Cards added or changed on other devices show up after the next visit with a connection.
 - Safari may clear saved data after a week without a visit, unless the site was added to the
   home screen. Unsent answers would be lost with it.
 - Logging out sends waiting answers, then deletes the saved cards from the device.
 - It needs HTTPS (or localhost), because browsers require that for offline sites.
+
+## Heatmap
+
+Under the deck list: a year of reviews by day, cards due on coming days, streaks and averages.
+Point at a day or tap it to read its numbers. It's shown without a connection too.
 
 ## Doesn't work yet
 

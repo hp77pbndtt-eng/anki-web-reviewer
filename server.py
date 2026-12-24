@@ -18,6 +18,8 @@ import sqlite3
 import sys
 import threading
 import time
+import zlib
+from itertools import groupby
 from pathlib import Path
 from urllib.parse import quote, unquote
 
@@ -40,7 +42,8 @@ SOURCE_URL = os.environ.get("SOURCE_URL", "")
 SESSION_DAYS = 30
 SYNC_AFTER_IDLE = int(os.environ.get("SYNC_AFTER_IDLE", "20"))
 SYNC_AFTER_ANSWERS = 20
-OFFLINE_CARDS = 300  # per deck
+DAY = 86400
+AMOUNTS = ("today", 3, 7, 14, "all")  # how much of a deck can be kept on a device
 CLOSE_AFTER_IDLE = 600
 SECURE = PUBLIC_URL.startswith("https://")
 COOKIE = "__Host-review" if SECURE else "review"
@@ -229,6 +232,53 @@ class Account:
             self.col.close()
             self.col = None
 
+    def replay(self, answers: list[dict]) -> tuple[int, int]:
+        """Answers made without a connection, each scheduled as on the day it was made.
+
+        Anki always schedules from today. So for answers from earlier days, the collection's first
+        day is moved later by as many days, which makes Anki count today as that day, and is moved
+        back afterwards. All of it happens in a copy that replaces the collection only once it's
+        finished, so a crash can never leave a collection with the wrong first day.
+        """
+        cutoff = self.col.sched.day_cutoff
+        ago = lambda a: max(0, (cutoff - 1 - a["at"] // 1000) // DAY)
+        answers = sorted(answers, key=lambda a: a["at"])
+        if not answers or not ago(answers[0]):
+            return replay_day(self.col, self.user, answers, 0)
+        path, work = self.dir / "collection.anki2", self.dir / "replay"
+        shutil.rmtree(work, ignore_errors=True)
+        work.mkdir(mode=0o700)
+        copy, kept, skipped = work / "collection.anki2", 0, 0
+        self.close()
+        try:
+            shutil.copy(path, copy)
+            first, today = 0, []
+            for days, group in groupby(answers, ago):
+                col = Collection(str(copy))
+                try:
+                    first = first or col.crt
+                    today = today or studied_today(col)
+                    if days:
+                        col.db.execute("update col set crt = ?", first + days * DAY)
+                        col.close()
+                        col = Collection(str(copy))
+                    done = replay_day(col, self.user, list(group), days)
+                    kept, skipped = kept + done[0], skipped + done[1]
+                    col.db.execute("update col set crt = ?", first)
+                finally:
+                    col.close()
+            col = Collection(str(copy))
+            try:
+                assert col.crt == first
+                restore_today(col, today)
+            finally:
+                col.close()
+            os.replace(copy, path)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+            self.col = Collection(str(path))
+        return kept, skipped
+
     def delete_copy(self) -> None:
         self.close()
         shutil.rmtree(self.dir, ignore_errors=True)
@@ -271,6 +321,68 @@ def housekeeping(accounts: Accounts) -> None:
                 log.exception("housekeeping for %s", account.user)
             finally:
                 account.lock.release()
+
+
+# Answers made without a connection
+# ---------------------------------------------------------------------------
+
+COUNTS = ("newToday", "revToday", "lrnToday", "timeToday")
+
+
+def studied_today(col: Collection) -> list[tuple[int, dict]]:
+    """What each deck has already counted towards today's limits."""
+    decks = [(d["id"], {k: d[k] for k in COUNTS if k in d}) for d in col.decks.all()]
+    return [(i, c) for i, c in decks if any(v[0] == col.sched.today and v[1] for v in c.values())]
+
+
+def restore_today(col: Collection, decks: list[tuple[int, dict]]) -> None:
+    """Counting an earlier day in a deck replaces today's counts, so put those back."""
+    for deck, counts in decks:
+        found = col.decks.get(deck, default=False)
+        if found and any(found.get(k) != v for k, v in counts.items()):
+            now = {k: found[k][1] if found[k][0] == col.sched.today else 0 for k in counts}
+            col.decks.update({**found, **{k: [col.sched.today, max(v[1], now[k])] for k, v in counts.items()}})
+
+
+def replay_day(col: Collection, user: str, answers: list[dict], days: int) -> tuple[int, int]:
+    """Replays one day's answers. The collection must already count that day as today."""
+    kept = skipped = 0
+    buried = lambda: set(col.db.list("select id from cards where queue = -2"))
+    before = buried() if days else set()
+    for a in answers:
+        cid, at = int(a["card"]), min(a["at"], now_ms())
+        if counted(col, cid, at):
+            continue  # sent before, but the reply was lost
+        found = col.db.first("select queue, odid, data from cards where id = ?", cid)
+        newest = col.db.scalar("select max(id) from revlog where cid = ? and ease > 0", cid) or 0
+        changed = col.db.scalar("select max(id) from revlog where cid = ?", cid) or 0
+        # A newer review elsewhere wins, as in Anki's own syncing. A suspended card stays suspended.
+        if not found or found[0] == -1 or bool(found[1]) != bool(a.get("filtered")) or changed > at:
+            skipped += 1
+            continue
+        if days and newest:
+            # FSRS counts days from the last review to the real today, so move that review too.
+            # Answering sets the right time again.
+            data = json.loads(found[2] or "{}")
+            data["lrt"] = data.get("lrt", newest // 1000) + days * DAY
+            col.db.execute("update cards set data = ? where id = ?", json.dumps(data, separators=(",", ":")), cid)
+        try:
+            states = col._backend.get_scheduling_states(cid)
+            col.sched.answer_card(scheduler_pb2.CardAnswer(
+                card_id=cid, current_state=states.current, rating=a["rating"] - 1, answered_at_millis=at,
+                new_state=(states.again, states.hard, states.good, states.easy)[a["rating"] - 1],
+                milliseconds_taken=min(a["ms"], 3_600_000)))
+            kept += 1
+        except AnkiException:
+            log.exception("late answer for %s", user)
+            col.db.execute("update cards set data = ? where id = ?", found[2], cid)
+            skipped += 1
+    if days:
+        # Siblings hidden on an earlier day are back by now.
+        over = buried() - before
+        if over:
+            col.sched.unbury_cards(list(over))
+    return kept, skipped
 
 
 # Cards
@@ -337,8 +449,9 @@ QUEUES = {0: "new", 1: "learn", 2: "review"}
 FILES = re.compile(r"""(?:\bsrc|\bdata-play|\bposter)\s*=\s*(?:"([^"]*)"|'([^']*)')|url\(\s*["']?([^"')]+)["']?\s*\)""", re.I)
 
 
-def files_used(user: str, *texts: str) -> list[list]:
-    folder, found = MEDIA_ROOT / user / "media", {}
+def files_used(user: str, *texts: str) -> tuple[list[list], bool]:
+    """The files in some card text, and whether any are missing."""
+    folder, found, missing = MEDIA_ROOT / user / "media", {}, False
     for text in texts:
         for match in FILES.finditer(text):
             name = unquote(html.unescape(next(g for g in match.groups() if g is not None))).strip()
@@ -347,13 +460,14 @@ def files_used(user: str, *texts: str) -> list[list]:
             try:
                 info = (folder / name).stat()
             except (OSError, ValueError):
+                missing = True
                 continue
             found[name] = [name, info.st_size, int(info.st_mtime)]
-    return list(found.values())
+    return list(found.values()), missing
 
 
 def step(state) -> dict | None:
-    """When a card comes back today after an answer, or None if it doesn't."""
+    """When a card comes back after an answer, or None if it leaves the deck."""
     kind = state.WhichOneof("kind")
     if kind == "filtered":
         state = state.filtered
@@ -363,15 +477,56 @@ def step(state) -> dict | None:
     else:
         state = state.normal
     kind = state.WhichOneof("kind")
+    if kind == "review":
+        return {"days": state.review.scheduled_days}
     if kind not in ("learning", "relearning"):
         return None
-    learning = state.relearning.learning if kind == "relearning" else state.learning
-    if learning.scheduled_secs >= 86400:
-        return None
-    return {"secs": learning.scheduled_secs, "left": learning.remaining_steps, "lapse": kind == "relearning"}
+    lapse = kind == "relearning"
+    learning = state.relearning.learning if lapse else state.learning
+    if learning.scheduled_secs >= DAY:
+        return {"days": round(learning.scheduled_secs / DAY)}
+    return {"secs": learning.scheduled_secs, "left": learning.remaining_steps, "lapse": lapse,
+            "ivl": state.relearning.review.scheduled_days if lapse else 0}
 
 
-def render(account: Account, card, states, queue: str) -> dict:
+# What a device needs to know to put a saved card in its place: see offline.js.
+PLACE = "select c.id, c.nid, c.did, c.type, c.queue, c.due, c.ivl, c.mod, n.mod, n.mid, c.odid from cards c join notes n on n.id = c.nid"
+
+
+class Places:
+    """Where cards stand: [id, note, deck, queue, due time or 0, due day, interval, version, buried]."""
+
+    def __init__(self, col: Collection) -> None:
+        self.col, self.today = col, col.sched.today
+        self.types = dict(col.db.all("select id, mtime_secs from notetypes"))
+        self.confs: dict[int, dict] = {}
+
+    def conf(self, deck: int) -> dict:
+        if deck not in self.confs:
+            self.confs[deck] = self.col.decks.config_dict_for_deck_id(deck)
+        return self.confs[deck]
+
+    def row(self, r) -> list:
+        cid, nid, did, kind, queue, due, ivl, mod, note_mod, mid, home = r
+        name = {0: "new", 1: "learn", 2: "review", 3: "learn"}[kind]
+        at = due * 1000 if name == "learn" and due > 1_000_000_000 else 0
+        day = 0 if name == "new" or at else due
+        if home:
+            day = 0  # a study deck's cards are all ready
+        # The version changes whenever the card would look or be scheduled differently.
+        seen = (VERSION, mod, note_mod, self.types.get(mid), self.conf(home or did).get("mod"),
+                self.today if name == "learn" or (name == "review" and day <= self.today) else 0)
+        return [str(cid), str(nid), str(did), name, at, day, ivl, f"{zlib.crc32(repr(seen).encode()):x}", queue in (-2, -3)]
+
+    def of(self, ids) -> dict[str, list]:
+        rows = {}
+        for i in range(0, len(ids), 500):
+            for r in self.col.db.all(f"{PLACE} where c.id in ({','.join(str(int(x)) for x in ids[i:i + 500])})"):
+                rows[str(r[0])] = self.row(r)
+        return {str(i): rows[str(i)] for i in ids if str(i) in rows}  # in the order asked for
+
+
+def render(account: Account, card, states, queue: str, places: Places | None = None) -> dict:
     """A card with everything needed to show it, now or later without a connection."""
     col = card.col
     question, answer = card.question(), card.answer()
@@ -390,7 +545,10 @@ def render(account: Account, card, states, queue: str) -> dict:
         return [quote(t.filename) for t in tags[side] if isinstance(t, SoundOrVideoTag) and not t.filename.lower().endswith(VIDEO)]
 
     question, answer = add_players(escape(question), tags), add_players(escape(answer), tags)
-    conf = col.decks.config_dict_for_deck_id(card.odid or card.did)
+    places = places or Places(col)
+    conf = places.conf(card.odid or card.did)
+    files, missing = files_used(account.user, question, answer)
+    place = places.of([card.id])[str(card.id)]
     return {
         "id": str(card.id),
         "note": str(card.nid),
@@ -409,10 +567,13 @@ def render(account: Account, card, states, queue: str) -> dict:
         "soundsAnswer": sounds("a"),
         "buttons": [plain(s) for s in col.sched.describe_next_states(states)],
         # Only used to carry on without a connection
-        "files": files_used(account.user, question, answer),
+        "files": files,
+        "missing": missing,
+        "place": place,
         "due": card.due * 1000 if queue == "learn" and card.queue == 1 else 0,
         "next": [step(s) for s in (states.again, states.hard, states.good, states.easy)],
         "steps": {"learn": conf["new"]["delays"], "lapse": conf["lapse"]["delays"]},
+        "ints": conf["new"]["ints"][:2],
         "bury": {"new": bool(conf["new"].get("bury")), "review": bool(conf["rev"].get("bury"))},
         "filtered": bool(card.odid),
         "preview": states.current.WhichOneof("kind") == "filtered" and states.current.filtered.WhichOneof("kind") == "preview",
@@ -485,11 +646,18 @@ def with_account(fn):
     account = accounts.get(row[0], row[1])
     with account.lock:
         try:
-            return jsonify(fn(account, row))
+            data = fn(account, row)
         except Problem as err:
             if err.code == "login":
                 sessions.drop("user", account.user)
             raise
+    # Outside the lock: a whole collection's list is large.
+    res = jsonify(data)
+    if len(res.data) > 20_000 and "gzip" in request.headers.get("Accept-Encoding", ""):
+        res.data = gzip.compress(res.data, 5)
+        res.headers["Content-Encoding"] = "gzip"
+        res.headers["Vary"] = "Accept-Encoding"
+    return res
 
 
 @app.post("/api/login")
@@ -613,27 +781,177 @@ def counted(col: Collection, card, at: int) -> bool:
     return bool(col.db.scalar("select 1 from revlog where id = ? and cid = ?", at, int(card)))
 
 
-@app.post("/api/save")
-def save_deck():
-    """The next cards of a deck, for reviewing without a connection."""
+def deck_limits(col: Collection, places: Places, root: int) -> list[dict]:
+    """A deck and its subdecks in order, with what each allows per day from tomorrow."""
+    rows = []
+    for name, deck in sorted(col.decks.deck_and_child_name_ids(root), key=lambda d: d[0].split("::")):
+        found = col.decks.get(deck)
+        if found["dyn"]:
+            rows.append({"id": str(deck), "name": name, "new": 0, "review": 0, "mix": 0, "filtered": True})
+            continue
+        conf = places.conf(deck)
+        own = lambda key, preset: preset if found.get(key) is None else found[key]
+        rows.append({"id": str(deck), "name": name, "new": own("newLimit", conf["new"]["perDay"]),
+                     "review": own("reviewLimit", conf["rev"]["perDay"]), "mix": conf.get("newMix", 0), "filtered": False})
+    return rows
+
+
+def choose(col: Collection, places: Places, root: int, decks: list[dict], amount, today: list[str]) -> dict[str, list]:
+    """The cards to keep for this amount: today's queue first, then by day."""
+    ids = ",".join(d["id"] for d in decks)
+    order = {d["id"]: i for i, d in enumerate(decks)}
+    keep, new = places.of(today), []
+    # Learning cards for later today aren't in the queue yet.
+    last = places.today + (amount - 1 if isinstance(amount, int) else 0)
+    rest = "c.queue >= -3 and c.queue != -1" if amount == "all" else \
+        f"c.queue = 1 or (c.queue in (2, 3, -2, -3) and c.type != 0 and c.due <= {last}) or c.type = 0 and c.queue != -1" if amount != "today" else "c.queue = 1"
+    rows = [places.row(r) for r in col.db.all(f"{PLACE} where c.did in ({ids}) and ({rest}) order by c.due, c.ord") if str(r[0]) not in keep]
+    for row in rows:
+        if row[3] == "new":
+            new.append(row)
+        else:
+            keep[row[0]] = row
+    new.sort(key=lambda r: order[r[2]])  # sorting keeps cards of one deck in order
+    if isinstance(amount, int):
+        # Enough new cards for the coming days, counting every deck's own limit.
+        parents = {d["id"]: [p["id"] for p in decks if d["name"] == p["name"] or d["name"].startswith(p["name"] + "::")] for d in decks}
+        left = {d["id"]: d["new"] * (amount - 1) for d in decks}
+        some = []
+        for row in new:
+            if all(left[p] > 0 for p in parents[row[2]]):
+                some.append(row)
+                for p in parents[row[2]]:
+                    left[p] -= 1
+        new = some
+    keep.update((r[0], r) for r in new)
+    return keep
+
+
+def queue_today(account: Account, col: Collection, deck: int, force: bool) -> list[str]:
+    """The cards Anki would show today in a deck, in its order."""
+    before = col.decks.get_current_id()
+    if deck != before:
+        # Choosing a deck ends undo, so that waits until there's nothing to undo.
+        if account.undoable and not force:
+            raise Problem(409, "Reviews can still be undone.", "later")
+        col.decks.set_current(deck)
+    try:
+        queued = col.sched.get_queued_cards(fetch_limit=1_000_000)
+        return [str(c.card.id) for c in queued.cards]
+    finally:
+        if deck != before:
+            col.decks.set_current(before)
+            account.undoable = 0
+
+
+@app.post("/api/plan")
+def plan():
+    """Which cards to keep on a device for one deck. The cards themselves come from /api/cards."""
+    data = body()
+    amount = data.get("amount")
+    if amount not in AMOUNTS or isinstance(amount, bool):
+        raise Problem(400, "Bad request.")
+
+    def run(account: Account, _row) -> dict:
+        col = account.open()
+        deck = find_deck(col, data)
+        found, places = col.decks.get(deck), Places(col)
+        decks = deck_limits(col, places, deck)
+        today = queue_today(account, col, deck, bool(data.get("force")))
+        cards = list(choose(col, places, deck, decks, "today" if found["dyn"] else amount, today).values())
+        kept = {"deck": {"id": str(deck), "name": found["name"], "filtered": bool(found["dyn"])}, "decks": decks, "today": today, "cards": cards,
+                "day": places.today, "cutoff": col.sched.day_cutoff * 1000, "ahead": int(col.get_config("collapseTime", 1200)) * 1000,
+                "ignore": bool(col.get_config("newCardsIgnoreReviewLimit", False))}
+        mark = hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()[:16]
+        if data.get("mark") == mark:
+            return {"same": True, "time": now_ms()}
+        return {**kept, "mark": mark, "time": now_ms()}
+
+    return with_account(run)
+
+
+@app.post("/api/cards")
+def saved_cards():
+    """Cards with everything needed to show them, up to 100 at a time."""
+    data = body()
+    ids = data.get("ids")
+    if not isinstance(ids, list) or len(ids) > 100 or not all(isinstance(i, str) and i.isdigit() for i in ids):
+        raise Problem(400, "Bad request.")
+
+    def run(account: Account, _row) -> dict:
+        col = account.open()
+        places, cards = Places(col), []
+        for cid, place in places.of(ids).items():
+            cards.append(render(account, col.get_card(int(cid)), col._backend.get_scheduling_states(int(cid)), place[3], places))
+        return {"cards": cards, "time": now_ms()}
+
+    return with_account(run)
+
+
+SOUNDS = re.compile(r"\[sound:([^\]]+)\]")
+
+
+@app.post("/api/sizes")
+def sizes():
+    """Roughly how much space each amount takes, for one deck or for all of them."""
     data = body()
 
     def run(account: Account, _row) -> dict:
         col = account.open()
-        deck, before = find_deck(col, data), col.decks.get_current_id()
-        if deck != before:
-            col.decks.set_current(deck)
+        if data.get("deck"):
+            roots = [find_deck(col, data)]
+        else:
+            roots = [d.id for d in col.decks.all_names_and_ids(skip_empty_default=True) if "::" not in d.name]
+        places = Places(col)
+        folder, files = MEDIA_ROOT / account.user / "media", {}
         try:
-            queued = col.sched.get_queued_cards(fetch_limit=OFFLINE_CARDS)
-            cards = [render(account, col.get_card(c.card.id), c.states, QUEUES.get(c.queue, "review")) for c in queued.cards]
-        finally:
-            if deck != before:
-                col.decks.set_current(before)
-                account.undoable = 0
-        found = col.decks.get(deck)
-        return {"deck": {"id": str(deck), "name": found["name"], "filtered": bool(found["dyn"])}, "cards": cards, "time": now_ms(),
-                "counts": {"new": queued.new_count, "learn": queued.learning_count, "review": queued.review_count},
-                "ahead": int(col.get_config("collapseTime", 1200)) * 1000}
+            with os.scandir(folder) as found:
+                names = {f.name: f for f in found}
+        except OSError:
+            names = {}
+
+        def size(name: str) -> int:
+            if name not in files:
+                files[name] = names[name].stat().st_size if name in names else 0
+            return files[name]
+
+        picked = {a: {} for a in AMOUNTS}
+        for root in roots:
+            decks = deck_limits(col, places, root)
+            today = queue_today(account, col, root, True)
+            for amount in AMOUNTS:
+                picked[amount].update(choose(col, places, root, decks, "today" if col.decks.is_filtered(root) else amount, today))
+        notes, wanted = {}, list({int(r[1]) for r in picked["all"].values()} | {int(r[1]) for r in picked["today"].values()})
+        for i in range(0, len(wanted), 500):
+            for nid, fields in col.db.all(f"select id, flds from notes where id in ({','.join(map(str, wanted[i:i + 500]))})"):
+                used = {unquote(html.unescape(next((g for g in m.groups() if g), ""))).strip() for m in FILES.finditer(fields)}
+                notes[nid] = (len(fields.encode()), used | {html.unescape(n) for n in SOUNDS.findall(fields)})
+        out = []
+        for amount in AMOUNTS:
+            rows, used, text = picked[amount].values(), set(), 0
+            for r in rows:
+                length, media = notes.get(int(r[1]), (0, set()))
+                text += 2 * length + 2500  # both sides, with the note type's template
+                used |= media
+            out.append({"amount": amount, "cards": len(rows), "text": text, "media": sum(map(size, used))})
+        return {"sizes": out}
+
+    return with_account(run)
+
+
+@app.post("/api/stats")
+def stats():
+    """Reviews on each past day and cards due on each coming day, for the heatmap."""
+    body()
+
+    def run(account: Account, _row) -> dict:
+        col = account.open()
+        cutoff, today = col.sched.day_cutoff, col.sched.today
+        done = col.db.all(f"select cast((? - 1 - id / 1000) / {DAY} as int) as ago, count(), sum(time) / 1000 from revlog"
+                          " where ease between 1 and 4 and id < ? group by ago", cutoff, cutoff * 1000)
+        due = col.db.all("select max(0, (case when odid then odue else due end) - ?) as ahead, count() from cards"
+                         " where type = 2 and queue != -1 group by ahead having ahead < 3650", today)
+        return {"cutoff": cutoff * 1000, "done": done, "due": due, "time": now_ms()}
 
     return with_account(run)
 
@@ -654,28 +972,8 @@ def late_answers():
         # Reopening gets other devices' reviews first. It also clears the queue, and
         # without a queue Anki accepts answers to any card, not only the next one.
         account.close()
-        col = account.open()
-        kept = skipped = 0
-        for a in sorted(answers, key=lambda a: a["at"]):
-            cid, at = int(a["card"]), min(a["at"], now_ms())
-            if counted(col, cid, at):
-                continue  # sent before, but the reply was lost
-            found = col.db.first("select queue, odid from cards where id = ?", cid)
-            newest = col.db.scalar("select max(id) from revlog where cid = ?", cid) or 0
-            # A newer review elsewhere wins, as in Anki's own syncing. A suspended card stays suspended.
-            if not found or found[0] == -1 or bool(found[1]) != bool(a.get("filtered")) or newest > at:
-                skipped += 1
-                continue
-            states = col._backend.get_scheduling_states(cid)
-            try:
-                col.sched.answer_card(scheduler_pb2.CardAnswer(
-                    card_id=cid, current_state=states.current, rating=a["rating"] - 1, answered_at_millis=at,
-                    new_state=(states.again, states.hard, states.good, states.easy)[a["rating"] - 1],
-                    milliseconds_taken=min(a["ms"], 3_600_000)))
-                kept += 1
-            except AnkiException:
-                log.exception("late answer for %s", account.user)
-                skipped += 1
+        account.open()
+        kept, skipped = account.replay(answers)
         account.undoable = 0
         account.last_nonce = ""
         if kept:
@@ -714,7 +1012,8 @@ def answer():
         card = col.get_card(card.id)
         # If the card comes back today, the page keeps its new state in case the connection drops.
         back = render(account, card, col._backend.get_scheduling_states(card.id), "learn") if card.queue == 1 else None
-        return {**next_card(account), "back": back}
+        place = Places(col).of([card.id])[str(card.id)] if card.queue >= 0 else None
+        return {**next_card(account), "back": back, "place": place}
 
     return with_account(run)
 
@@ -1009,7 +1308,7 @@ def build_frame() -> bytes:
 
 
 FRAME = build_frame()
-SHELL = ("app.css", "offline.js", "app.js", "manifest.webmanifest", "icon.png")
+SHELL = ("app.css", "offline.js", "heatmap.js", "app.js", "manifest.webmanifest", "icon.png")
 VERSION = hashlib.sha256(FRAME + b"".join((HERE / "static" / n).read_bytes() for n in (*SHELL, "index.html", "sw.js"))).hexdigest()[:12]
 INDEX = re.sub(r'(/static/[\w.]+)"', rf'\1?v={VERSION}"', (HERE / "static" / "index.html").read_text("utf-8")).encode()
 WORKER = (HERE / "static" / "sw.js").read_text("utf-8").replace("[[VERSION]]", VERSION).replace(

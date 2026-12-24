@@ -104,6 +104,14 @@ class Web:
     def login(self, user):
         return self.raw("login", username=user, password=USERS[user])
 
+    def save(self, deck, amount="today"):
+        """What a device does to keep a deck."""
+        pack = self("plan", deck=deck, amount=amount, force=True)
+        ids = [c[0] for c in pack["cards"]]
+        cards = [c for i in range(0, len(ids), 100) for c in self("cards", ids=ids[i:i + 100])["cards"]]
+        assert [c["place"] for c in cards] == pack["cards"], "places changed between the two requests"
+        return {**pack, "all": {c["id"]: c for c in cards}}
+
     def rate(self, page, rating=3, ms=4000):
         self.n += 1
         c = page["card"]
@@ -151,6 +159,29 @@ def sample_cards(col):
         add("Basic", [f"Lecture question {i}", f"Answer {i}"], sub)
 
 
+def sample_history(col, cards):
+    """A deck with made-up reviews over 14 months, so there's something to look at."""
+    import random
+    r, now, big = random.Random(1), int(time.time() * 1000), col.decks.id("CHM135")
+    preset = col.decks.add_config_returning_id("CHM135")
+    col.decks.set_config_id_for_deck_dict(col.decks.get(big), preset)
+    basic = col.models.by_name("Basic")
+    for i in range(cards):
+        note = col.new_note(basic); note["Front"], note["Back"] = f"Chemistry question {i}", f"Answer {i} " + "x" * 200; col.add_note(note, big)
+    ids = col.find_cards("deck:CHM135")
+    for i, cid in enumerate(ids[:len(ids) * 3 // 4]):
+        col.db.execute("update cards set type = 2, queue = 2, ivl = ?, due = ?, factor = 2500, reps = 3 where id = ?", 10 + i % 60, col.sched.today + 1 + i % 45, cid)
+    rows, used = [], set()
+    for ago in range(1, 430):
+        if r.random() < (0.35 if ago % 7 in (1, 2) else 0.08) and ago > 12:
+            continue
+        for _ in range(int(r.gauss(110, 45)) if ago % 90 > 12 else r.randint(180, 320)):
+            at = now - ago * 86_400_000 + r.randint(-9, 3) * 1_000_000 + r.randint(0, 999_999)
+            if at not in used:
+                used.add(at); rows.append((at, r.randint(1, 999), -1, 3, 10, 5, 2500, r.randint(3000, 12000), 1))
+    col.db.executemany("insert into revlog values (?,?,?,?,?,?,?,?,?)", rows)
+
+
 def main():
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so the servers below are stopped too
     for port in (PORT, PORT + 1):
@@ -160,7 +191,11 @@ def main():
     procs = {"sync": start_sync(), "web": start_web()}
     try:
         desk = Desktop("desk", "sam")
+        desk.col.db.execute("update col set crt = crt - 30 * 86400")  # not a brand-new collection
+        desk.col.close(); desk.col.reopen()
         sample_cards(desk.col)
+        if "--serve" in sys.argv:
+            sample_history(desk.col, int(os.environ.get("CARDS", "300")))
         desk.sync(upload=True)
         if "--serve" in sys.argv:
             print(f"serving {WEB}  user sam  ({WORK})", flush=True)
@@ -200,7 +235,7 @@ def run(procs, desk):
     # Decks and reviewing
     decks = web("decks")
     top = {d["name"]: d for d in decks["decks"]}
-    typed = [c for c in web("save", deck=top["BIO230"]["id"])["cards"] if c["typed"]]
+    typed = [c for c in web.save(top["BIO230"]["id"])["all"].values() if c["typed"]]
     check("a typed card carries its expected answer", [c["expected"] for c in typed] == ["thymine"], typed)
     tree = desk.col.sched.deck_due_tree().children
     want = next(n for n in tree if n.name == "BIO230")
@@ -314,12 +349,12 @@ def run(procs, desk):
     check("a forced upload wins, and the lost review is reported", d["lost"] == 1 and len(desk.reviews()) == 6, d["lost"])
 
     # Answers made without a connection
-    pack = web("save", deck=top["BIO230"]["id"])
-    cards = {c["id"]: c for c in pack["cards"]}
+    pack = web.save(top["BIO230"]["id"])
+    cards = pack["all"]
     picture = next(c for c in cards.values() if "Picture card" in c["question"])
     check("a saved deck lists its cards and their files", len(cards) > 10 and {f[0] for f in picture["files"]} == {"cell diagram é.png", "beep.wav"}, picture["files"])
     a, b, c, gone, held, again = [c for c in cards.values() if c["queue"] == "new" and c["id"] != picture["id"]][:6]
-    check("new cards say when they come back", [s and s["secs"] for s in a["next"]] == [60, 330, 600, None], a["next"])
+    check("new cards say when they come back", [s.get("secs") for s in a["next"]] == [60, 330, 600, None] and a["next"][3]["days"] >= 1, a["next"])
     now = pack["time"]
     late = lambda card, rating, at, **k: {"card": card["id"], "rating": rating, "ms": 5000, "at": at, "filtered": False, **k}
     # Meanwhile, on the desktop: b is reviewed later than offline, one card is deleted and another suspended.
@@ -347,11 +382,55 @@ def run(procs, desk):
           and web("late", answers=[late(page["card"], 3, stamp + 5)])["kept"] == 0)
     check("bad late answers are refused", web.raw("late", answers=[{"card": "1; drop", "rating": 3, "at": 1, "ms": 1}]).status_code == 400 and web.raw("late", answers=[late(a, 9, now)]).status_code == 400)
     before = web("study", deck=top["BIO230"]["id"])["deck"]["id"]
-    web("save", deck=top["Lecture 1"]["id"])
+    web.save(top["Lecture 1"]["id"])
     check("saving another deck doesn't switch decks", web("study")["deck"]["id"] == before)
 
+    # Choosing how much to keep
+    desk.sync()
+    big = desk.col.decks.id("Big"); mine = desk.col.decks.add_config_returning_id("Big"); desk.col.decks.set_config_id_for_deck_dict(desk.col.decks.get(big), mine)
+    own = desk.col.decks.get_config(mine); own["new"]["perDay"] = 5; own["rev"]["perDay"] = 200; desk.col.decks.update_config(own)
+    basic = desk.col.models.by_name("Basic")
+    for i in range(260):
+        note = desk.col.new_note(basic); note["Front"], note["Back"] = f"Big {i}", "x"; desk.col.add_note(note, big)
+    made = desk.col.find_cards("deck:Big", order="c.id asc")
+    for day in range(10):
+        desk.col.sched.set_due_date(made[200 + day:201 + day], str(day))
+    desk.col.sched.suspend_cards(made[250:]); desk.sync(); web("decks", sync=True)
+    kinds = lambda pack: tuple(sum(c[3] == q for c in pack["cards"]) for q in ("new", "review"))
+    packs = {n: web.save(str(big), n) for n in ("today", 3, 7, "all")}
+    check("today, a few days and every card can be kept", {n: kinds(p) for n, p in packs.items()} == {"today": (5, 1), 3: (15, 3), 7: (35, 7), "all": (240, 10)}, {n: kinds(p) for n, p in packs.items()})
+    check("today's cards come first, in Anki's order", all([c[0] for c in p["cards"]][:6] == p["today"] == packs["today"]["today"] for p in packs.values()))
+    check("an unchanged list isn't sent again", web("plan", deck=str(big), amount=7, mark=packs[7]["mark"], force=True).get("same") is True)
+    check("a bad amount is refused", web.raw("plan", deck=str(big), amount="lots").status_code == 400 and web.raw("plan", deck=str(big), amount=True).status_code == 400)
+    sizes = {str(x["amount"]): x for x in web("sizes", deck=str(big))["sizes"]}
+    check("sizes match what's saved", [sizes[n]["cards"] for n in ("today", "3", "7", "all")] == [6, 18, 42, 250], sizes)
+    whole = {str(x["amount"]): x for x in web("sizes")["sizes"]}["all"]
+    beep, cell = (WORK / "beep.wav").stat().st_size, len(png(600, 360, (70, 130, 180)))
+    check("sizes include each file once", whole["media"] == beep + cell and whole["cards"] > 250, (whole, beep, cell))
+
+    # Days without a connection
+    now, day = int(time.time() * 1000), 86_400_000
+    new = [c[0] for c in packs["all"]["cards"] if c[3] == "new"][5:8]
+    crt = desk.col.crt
+    away = [{"card": new[0], "rating": 4, "ms": 1000, "at": now - 5 * day, "filtered": False}, {"card": new[0], "rating": 3, "ms": 1000, "at": now - 1 * day, "filtered": False},
+            {"card": new[1], "rating": 3, "ms": 1000, "at": now - 3 * day, "filtered": False}, {"card": new[2], "rating": 4, "ms": 1000, "at": now - 1000, "filtered": False}]
+    r = web("late", answers=away); web("decks", sync=True); desk.sync()
+    a, b, c = (desk.col.get_card(int(i)) for i in new)
+    log = desk.col.db.all("select ivl, lastIvl from revlog where cid = ? order by id", a.id)
+    check("answers from earlier days are all kept", r == {"kept": 4, "skipped": 0} and web("late", answers=away)["kept"] == 0, r)
+    check("and scheduled from the day they were made", a.due == desk.col.sched.today - 1 + log[1][0] and log[0][0] == log[1][1] and a.ivl == log[1][0] > log[0][0], (a.due, desk.col.sched.today, log))
+    check("today's answers in the same batch count from today", c.due == desk.col.sched.today + c.ivl and b.type == 1, (c.due, c.ivl, b.type))
+    check("the collection's first day is unchanged", desk.col.crt == crt and not list((WORK / "web/collections").glob("*/replay")))
+
+    # Heatmap
+    s = web("stats"); done = {x[0]: x[1] for x in s["done"]}
+    true = desk.col.db.scalar("select count() from revlog where ease between 1 and 4")
+    check("the heatmap counts every review on its day", sum(done.values()) == true and done.get(5) == 1 and done.get(3) == 1 and done.get(1) == 1, done)
+    ahead = dict(map(tuple, s["due"]))
+    check("and the cards due on coming days", ahead.get(4, 0) >= 1 and sum(ahead.values()) == desk.col.db.scalar("select count() from cards where type = 2 and queue != -1"), ahead)
+
     # Media
-    media = d["media"]
+    media = web("decks")["media"]
     name = "cell%20diagram%20%C3%A9.png"
     r = requests.get(f"{WEB}/m/{media}/{name}")
     check("pictures load", r.ok and r.content[:4] == b"\x89PNG", r.status_code)
