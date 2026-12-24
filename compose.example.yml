@@ -1,0 +1,25 @@
+# Add the anki-review block to the compose file that runs your Anki sync server (here a
+# service called anki-server). Change the marked lines.
+services:
+  anki-review:
+    image: anki-review:local # built by hand, see README
+    pull_policy: never
+    container_name: anki_review
+    restart: unless-stopped
+    user: "1000:1000" # change: the user that owns the sync server's files
+    ports:
+      - '127.0.0.1:8090:8090' # put an HTTPS proxy in front
+    environment:
+      - TZ=Etc/UTC # change
+      - SYNC_URL=http://anki-server:8080/
+      - PUBLIC_URL=https://review.example.com # change: the address people open
+      - IP_HEADER=X-Client-IP # set by your proxy, so login limits apply per visitor
+      - SOURCE_URL= # a link to your copy of the code, if you changed it
+    volumes:
+      - ./anki-review-data:/data
+      - ./anki-data:/anki-data:ro # change: the sync server's data folder (its SYNC_BASE)
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    mem_limit: 1g

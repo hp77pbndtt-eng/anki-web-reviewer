@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Anki reviews</title>
+<link rel="icon" href="/static/icon.png"><link rel="apple-touch-icon" href="/static/icon.png">
+<link rel="manifest" href="/static/manifest.webmanifest">
+<meta name="apple-mobile-web-app-title" content="Anki reviews">
+<link rel="stylesheet" href="/static/app.css">
+<script src="/static/offline.js" defer></script>
+<script src="/static/app.js" defer></script></head>
+<body>
+<p id="notice" role="status" hidden></p>
+
+<main id="login" class="page" hidden>
+<h1>Anki reviews</h1>
+<p>Log in with your username and password for the sync server, not your AnkiWeb ones.</p>
+<form id="login-form">
+<label for="username">Username</label>
+<input id="username" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" required>
+<label for="password">Password</label>
+<input id="password" type="password" autocomplete="current-password" required>
+<p id="login-error" class="error" role="alert"></p>
+<button id="login-go">Log in</button>
+</form>
+<p class="dim">While you're logged in, the server keeps an extra copy of your collection for this site. Logging out on your last device deletes it.</p>
+</main>
+
+<main id="decks" class="page" hidden>
+<header><h1>Decks</h1><button id="sync" class="plain">Sync</button></header>
+<div class="columns dim" aria-hidden="true"><span></span><span>New</span><span>Learn</span><span>Due</span></div>
+<ul id="deck-list"></ul>
+<p id="no-decks" hidden>No decks yet. Add some in the Anki app and sync.</p>
+<p id="today" class="dim"></p>
+<p id="saved" class="dim" hidden></p>
+<footer><span class="dim">Logged in as <span id="who"></span></span> <button id="logout" class="plain">Log out</button> <a id="source" hidden>Source code</a></footer>
+</main>
+
+<main id="study" hidden>
+<header><button id="back" class="plain">Decks</button><button id="undo" class="plain" title="Undo (Ctrl+Z or ⌘Z)">Undo</button><button id="more-top" class="plain touch-only" aria-haspopup="dialog">More</button><span id="status"></span></header>
+<iframe id="card" title="Card" allow="autoplay"></iframe>
+<section id="done" hidden><h1>Finished for now</h1><p id="done-text">There are no more cards due in this deck right now.</p><p id="done-note" class="dim"></p><div class="row"><button id="done-custom" class="quiet">Custom study</button><button id="done-unbury" class="quiet" hidden>Unbury cards</button><button id="done-back">Back to decks</button></div></section>
+<div id="controls">
+<button id="edit" class="corner" title="Edit (E)">Edit</button>
+<button id="more" class="corner" title="More (M)" aria-haspopup="dialog">More ▾</button>
+<div id="counts"></div>
+<button id="show">Show answer</button>
+<div id="ratings" hidden>
+<button data-rating="1"><span>Again</span><small></small></button>
+<button data-rating="2"><span>Hard</span><small></small></button>
+<button data-rating="3"><span>Good</span><small></small></button>
+<button data-rating="4"><span>Easy</span><small></small></button>
+</div>
+</div>
+</main>
+<p id="toast" role="status"></p>
+
+<dialog id="menu" aria-label="More"><div class="flags" role="group" aria-label="Flag"></div><div id="menu-items"></div></dialog>
+
+<dialog id="deck-menu"><h2 id="deck-menu-name"></h2><div id="deck-items"></div></dialog>
+
+<dialog id="edit-box" class="wide"><form method="dialog"><h2>Edit note</h2>
+<p class="dim">Formatting shows as HTML codes, such as &lt;b&gt;bold&lt;/b&gt;.</p>
+<div id="edit-fields"></div>
+<label for="edit-tags">Tags, separated by spaces</label><input id="edit-tags" autocapitalize="none" autocorrect="off" spellcheck="false">
+<p class="error" role="alert"></p>
+<div class="row"><button type="button" class="quiet close">Cancel</button><button type="submit">Save</button></div></form></dialog>
+
+<dialog id="due-box"><form method="dialog"><h2>Set due date</h2>
+<label for="due-days">Show this card in how many days?</label><input id="due-days" value="1" autocomplete="off" required>
+<p class="dim">0 is today. A range like 3-7 picks a random day.</p>
+<p class="error" role="alert"></p>
+<div class="row"><button type="button" class="quiet close">Cancel</button><button type="submit">Set</button></div></form></dialog>
+
+<dialog id="info-box" class="wide"><h2>Card info</h2><dl id="info-list"></dl><div class="scroll"><table id="info-log"></table></div><div class="row"><button type="button" class="close">Close</button></div></dialog>
+
+<dialog id="custom-box" class="wide"><form method="dialog"><h2>Custom study</h2>
+<div id="custom-kinds">
+<label><input type="radio" name="kind" value="new" checked> Increase today's new card limit</label>
+<label><input type="radio" name="kind" value="review"> Increase today's review limit</label>
+<label><input type="radio" name="kind" value="forgot"> Review forgotten cards</label>
+<label><input type="radio" name="kind" value="ahead"> Review ahead</label>
+<label><input type="radio" name="kind" value="preview"> Preview new cards</label>
+<label><input type="radio" name="kind" value="cram"> Study by card state or tag</label>
+</div>
+<p id="custom-about" class="dim"></p>
+<div id="custom-cram" hidden><label for="custom-state">Cards</label><select id="custom-state"><option value="1">New cards only</option><option value="0">Due cards only</option><option value="2">All review cards, in random order</option><option value="3">All cards, in random order (doesn't change their schedule)</option></select>
+<details id="custom-tags"><summary>Choose tags</summary><p class="dim">With no tags chosen, all cards count.</p><div id="tag-list"></div></details></div>
+<label for="custom-amount" id="custom-label"></label><input id="custom-amount" type="number" inputmode="numeric" required>
+<p class="error" role="alert"></p>
+<div class="row"><button type="button" class="quiet close">Cancel</button><button type="submit">Study</button></div></form></dialog>
+<noscript><p class="page">This page needs JavaScript.</p></noscript>
+</body></html>

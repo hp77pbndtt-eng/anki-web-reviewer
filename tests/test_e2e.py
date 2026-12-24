@@ -1,0 +1,378 @@
+"""Runs the real Anki sync server, a desktop client and the reviewer together.
+
+Needs the `anki`, `flask`, `waitress` and `requests` packages, and aqt's web files.
+
+    ANKI_WEB=/path/to/_aqt/data/web python tests/test_e2e.py [--serve]
+
+SYNC_PYTHON can name another Python, to test an older sync server.
+--serve leaves everything running with sample cards, for looking at in a browser.
+"""
+import os
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+from pathlib import Path
+
+import requests
+from anki import sync_pb2
+from anki.collection import Collection
+from anki.consts import MODEL_CLOZE
+
+HERE = Path(__file__).resolve().parent.parent
+WORK = Path(tempfile.mkdtemp(prefix="anki-review-test-"))
+PORT = int(os.environ.get("TEST_PORT", "27711"))  # and the one after it
+SYNC, WEB = f"http://127.0.0.1:{PORT}/", f"http://localhost:{PORT + 1}"
+USERS = {"sam": "sam-test-only", "alex": "alex-test-only", "empty": "empty-test-only"}
+FULL = (2, 3, 4)
+passed = 0
+
+
+def check(name, ok, detail=""):
+    global passed
+    if not ok:
+        raise SystemExit(f"FAILED: {name} {detail}")
+    passed += 1
+    print("ok  ", name)
+
+
+def wait(url):
+    for _ in range(100):
+        try:
+            if requests.get(url, timeout=1).ok:
+                return
+        except requests.RequestException:
+            pass
+        time.sleep(0.1)
+    raise SystemExit(f"{url} did not start")
+
+
+def start_sync():
+    env = {**os.environ, "SYNC_BASE": str(WORK / "srv"), "SYNC_HOST": "127.0.0.1", "SYNC_PORT": str(PORT)}
+    for i, (user, pw) in enumerate(USERS.items(), 1):
+        env[f"SYNC_USER{i}"] = f"{user}:{pw}"
+    p = subprocess.Popen([os.environ.get("SYNC_PYTHON", sys.executable), "-m", "anki.syncserver"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    wait(SYNC + "health")
+    return p
+
+
+def start_web():
+    env = {**os.environ, "SYNC_URL": SYNC, "PUBLIC_URL": WEB, "DATA_DIR": str(WORK / "web"), "MEDIA_ROOT": str(WORK / "srv"),
+           "HOST": "127.0.0.1", "PORT": str(PORT + 1), "SYNC_AFTER_IDLE": "3600"}
+    p = subprocess.Popen([sys.executable, str(HERE / "server.py")], env=env, stdout=open(WORK / "web.log", "a"), stderr=subprocess.STDOUT)
+    wait(WEB + "/health")
+    return p
+
+
+class Desktop:
+    def __init__(self, name, user):
+        self.col = Collection(str(WORK / f"{name}.anki2"))
+        self.auth = self.col.sync_login(user, USERS[user], SYNC)
+        self.auth.endpoint = SYNC
+
+    def sync(self, upload=None):
+        out = self.col.sync_collection(self.auth, False)
+        if out.required in FULL:
+            assert upload is not None, "unexpected full sync"
+            self.col.close_for_full_sync()
+            self.col.full_upload_or_download(auth=self.auth, server_usn=None, upload=upload)
+            self.col.reopen(after_full_sync=True)
+        self.col.sync_media(self.auth)
+        while self.col.media_sync_status().active:
+            time.sleep(0.05)
+
+    def reviews(self):
+        return self.col.db.all("SELECT cid, ease, time FROM revlog WHERE ease > 0 ORDER BY id")
+
+
+class Web:
+    def __init__(self):
+        self.s = requests.Session()
+        self.n = 0
+
+    def raw(self, path, origin=WEB, **data):
+        return self.s.post(f"{WEB}/api/{path}", json=data, headers={"origin": origin})
+
+    def __call__(self, path, **data):
+        r = self.raw(path, **data)
+        assert r.ok, (path, r.status_code, r.text)
+        return r.json()
+
+    def login(self, user):
+        return self.raw("login", username=user, password=USERS[user])
+
+    def rate(self, page, rating=3, ms=4000):
+        self.n += 1
+        c = page["card"]
+        return self("answer", card=c["id"], reps=c["reps"], rating=rating, ms=ms, nonce=f"n{self.n}")
+
+
+def png(w, h, rgb):
+    import struct, zlib
+    rows = b"".join(b"\0" + bytes(rgb) * w for _ in range(h))
+    part = lambda t, d: struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    return b"\x89PNG\r\n\x1a\n" + part(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + part(b"IDAT", zlib.compress(rows)) + part(b"IEND", b"")
+
+
+def sample_cards(col):
+    with wave.open(str(WORK / "beep.wav"), "wb") as w:
+        w.setparams((1, 1, 8000, 0, "NONE", "")); w.writeframes(bytes(128 + (40 if i // 10 % 2 else -40) for i in range(2400)))
+    col.media.add_file(str(WORK / "beep.wav"))
+    pic = col.media.write_data("cell diagram é.png", png(600, 360, (70, 130, 180)))
+    deck, sub = col.decks.id("BIO230"), col.decks.id("BIO230::Lecture 1")
+    conf = col.decks.config_dict_for_deck_id(deck)
+    conf["new"]["perDay"] = 100
+    conf["new"]["order"] = 1
+    col.decks.update_config(conf)
+
+    def add(model, fields, where=deck):
+        note = col.new_note(col.models.by_name(model))
+        for i, f in enumerate(fields):
+            note.fields[i] = f
+        col.add_note(note, where)
+
+    add("Basic", ["What does the mitochondrion make?", "ATP"])
+    add("Basic", [f'Picture card<br><img src="{pic}">', "A <b>cell</b> [sound:beep.wav]"])
+    add("Cloze", ["The {{c1::ribosome::organelle}} builds proteins. \\(K_m = \\frac{V_{max}}{2}\\)", ""])
+    add("Basic (type in the answer)", ["Type the base that pairs with A in DNA", "thymine"])
+    add("Basic", ['Hostile card <span id="r">waiting</span><script>(async()=>{const o=[];'
+                  'try{o.push("cookie:"+document.cookie)}catch(e){o.push("cookie blocked")}'
+                  'try{o.push("parent:"+parent.document.title)}catch(e){o.push("parent blocked")}'
+                  'try{await fetch("/api/decks",{method:"POST"});o.push("FETCH WORKED")}catch(e){o.push("fetch blocked")}'
+                  'document.getElementById("r").textContent=o.join(", ")})()</script>', "end"])
+    if col.models.by_name("Image Occlusion") is None:
+        col._backend.add_image_occlusion_notetype()
+    add("Image Occlusion", ["{{c1::image-occlusion:rect:left=.1:top=.1:width=.3:height=.3}}{{c2::image-occlusion:rect:left=.6:top=.5:width=.3:height=.3}}",
+                            f'<img src="{pic}">', "Occlusion header", ""])
+    for i in range(12):
+        add("Basic", [f"Lecture question {i}", f"Answer {i}"], sub)
+
+
+def main():
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))  # so the servers below are stopped too
+    for port in (PORT, PORT + 1):
+        with socket.socket() as s:
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                raise SystemExit(f"Port {port} is in use. Stop what's using it, or set TEST_PORT.")
+    procs = {"sync": start_sync(), "web": start_web()}
+    try:
+        desk = Desktop("desk", "sam")
+        sample_cards(desk.col)
+        desk.sync(upload=True)
+        if "--serve" in sys.argv:
+            print(f"serving {WEB}  user sam  ({WORK})", flush=True)
+            # SIGUSR1 stops the website, or starts it again, for testing without a connection.
+            toggled = []
+            signal.signal(signal.SIGUSR1, lambda *_: toggled.append(1))
+            while True:
+                signal.pause()
+                while toggled:
+                    toggled.pop()
+                    if procs["web"].poll() is None:
+                        procs["web"].terminate(); procs["web"].wait()
+                    else:
+                        procs["web"] = start_web()
+        run(procs, desk)
+        print(f"\n{passed} checks passed")
+    finally:
+        for p in procs.values():
+            p.kill()
+
+
+def run(procs, desk):
+    web = Web()
+    # Logging in
+    check("not logged in is refused", web.raw("decks").status_code == 401)
+    check("wrong password is refused", web.raw("login", username="sam", password="nope").status_code == 403)
+    check("odd usernames are refused", web.raw("login", username="../sam", password="x").status_code == 403)
+    check("other sites are refused", web.raw("login", origin="https://evil.example", username="sam", password=USERS["sam"]).status_code == 403)
+    check("right password works", web.login("sam").ok)
+    empty = Web(); empty.login("empty")
+    r = empty.raw("decks")
+    check("an empty server account is explained, not filled", r.status_code == 409 and "Sync from the Anki app" in r.json()["error"], r.text)
+    guess = Web()
+    codes = [guess.raw("login", username="alex", password=f"x{i}").status_code for i in range(6)]
+    check("password guessing is slowed", codes == [403] * 5 + [429], codes)
+
+    # Decks and reviewing
+    decks = web("decks")
+    top = {d["name"]: d for d in decks["decks"]}
+    typed = [c for c in web("save", deck=top["BIO230"]["id"])["cards"] if c["typed"]]
+    check("a typed card carries its expected answer", [c["expected"] for c in typed] == ["thymine"], typed)
+    tree = desk.col.sched.deck_due_tree().children
+    want = next(n for n in tree if n.name == "BIO230")
+    check("deck counts match desktop", (top["BIO230"]["new"], top["BIO230"]["review"]) == (want.new_count, want.review_count), top)
+    page = web("study", deck=top["BIO230"]["id"])
+    check("a card and four labels arrive", page["card"] and len(page["card"]["buttons"]) == 4, page)
+    first = page["card"]
+    nxt = web("answer", card=first["id"], reps=first["reps"], rating=4, ms=7000, nonce="same")
+    again = web("answer", card=first["id"], reps=first["reps"], rating=4, ms=7000, nonce="same")
+    check("a repeated request counts once", nxt["card"]["id"] == again["card"]["id"] and again["unsynced"] == 1, again)
+    stale = web("answer", card=first["id"], reps=first["reps"], rating=1, ms=1, nonce="old tab")
+    check("an out-of-date card isn't answered", stale.get("changed") and stale["unsynced"] == 1, stale)
+    page = web.rate(nxt, 3)
+    back = web("undo")
+    check("undo brings the card back", back["card"]["id"] == nxt["card"]["id"], back["card"])
+    page = web.rate(back, 1)
+    web("decks")
+    desk.sync()
+    got = desk.reviews()
+    check("desktop receives the reviews", [(str(c), e) for c, e, _ in got] == [(first["id"], 4), (nxt["card"]["id"], 1)], got)
+    check("answer time is kept", 6900 <= got[0][2] <= 7300, got)
+    check("undone review isn't sent", len(got) == 2)
+    c = desk.col.get_card(int(first["id"]))
+    check("the card was scheduled as Easy", c.type == 2 and c.ivl >= 1, (c.type, c.ivl))
+
+    # The More menu
+    page = web("study", deck=top["BIO230"]["id"])
+    cid = int(page["card"]["id"])
+    act = lambda action, **k: web("act", card=page["card"]["id"], action=action, **k)
+    n = web("note", card=page["card"]["id"])
+    same = web("edit", card=page["card"]["id"], mod=n["mod"], tags=n["tags"], fields={})
+    check("changing nothing leaves nothing to undo", act("flag", value=0)["undo"] is False and same["undo"] is False)
+    check("flag and mark keep the card on screen", act("flag", value=3)["flag"] == 3 and act("mark")["marked"] is True)
+    check("a bad flag is refused", web.raw("act", card=page["card"]["id"], action="flag", value=9).status_code == 400)
+    web("decks"); desk.sync()
+    check("desktop gets the flag and mark", desk.col.get_card(cid).user_flag() == 3 and desk.col.get_card(cid).note().has_tag("marked"))
+    page = web("study", deck=top["BIO230"]["id"])
+    n = web("note", card=page["card"]["id"])
+    name = n["fields"][-1]["name"]
+    page = web("edit", card=page["card"]["id"], mod=n["mod"], tags=n["tags"] + " week1", fields={name: "Edited on the web"})
+    check("an edit shows straight away", "Edited on the web" in page["card"]["answer"] or "Edited on the web" in page["card"]["question"], page["card"])
+    check("an edit based on an old version is refused", web.raw("edit", card=page["card"]["id"], mod=1, tags="", fields={}).status_code == 409)
+    info = web("info", card=page["card"]["id"])
+    check("card info has the basics", info["notetype"] and info["deck"].startswith("BIO230"), info)
+    before = page["card"]["id"]
+    page = act("suspend-card")
+    check("suspend moves to the next card", page["card"]["id"] != before)
+    page = web("undo")
+    check("undo brings a suspended card back", page["card"]["id"] == before)
+    page = act("bury-card"); buried = int(before)
+    page2 = web("act", card=page["card"]["id"], action="due", value="5"); due = int(page["card"]["id"])
+    check("a wrong due date is explained", web.raw("act", card=page2["card"]["id"], action="due", value="soon").status_code == 400)
+    web("decks"); desk.sync()
+    check("desktop gets the edit", desk.col.get_card(buried).note()[name] == "Edited on the web" and desk.col.get_card(buried).note().has_tag("week1"))
+    check("desktop gets the bury and the due date", desk.col.get_card(buried).queue in (-2, -3) and desk.col.get_card(due).ivl == 5, (desk.col.get_card(buried).queue, desk.col.get_card(due).ivl))
+    web("deck", deck=top["BIO230"]["id"], action="unbury")
+    web("decks"); desk.sync()
+    check("unbury works", desk.col.get_card(buried).queue not in (-2, -3))
+
+    # Custom study
+    opts = web("custom-options", deck=top["BIO230"]["id"])
+    check("custom study offers counts and tags", opts["new"] > 0 and "week1" in [x["name"] for x in opts["tags"]], opts)
+    r = web.raw("custom-study", deck=top["BIO230"]["id"], kind="cram", state=3, amount=50, include=["no-such-tag"], exclude=[])
+    check("nothing to study is explained", r.status_code == 409 and r.json()["error"], r.text)
+    page = web("custom-study", deck=top["BIO230"]["id"], kind="cram", state=3, amount=50, include=["week1"], exclude=[])
+    check("studying by tag opens a study deck with that card", page["deck"]["filtered"] and page["card"]["id"] == str(buried) and page["counts"], page["deck"])
+    web("decks"); desk.sync()
+    sid = int(page["deck"]["id"])
+    check("desktop gets the study deck", desk.col.decks.is_filtered(sid) and desk.col.get_card(buried).did == sid)
+    check("ordinary decks can't be deleted", web.raw("deck", deck=top["BIO230"]["id"], action="delete").status_code == 400)
+    web("deck", deck=str(sid), action="rebuild"); web("deck", deck=str(sid), action="empty")
+    count = desk.col.card_count()
+    d = web("deck", deck=str(sid), action="delete"); web("decks"); desk.sync()
+    check("deleting the study deck keeps every card", desk.col.card_count() == count and desk.col.get_card(buried).did != sid and str(sid) not in [x["id"] for x in d["decks"]])
+    page = web("custom-study", deck=top["BIO230"]["id"], kind="forgot", amount=1)
+    check("forgotten cards are the ones rated Again", page["card"]["id"] == nxt["card"]["id"], page["card"])
+    web("deck", deck=page["deck"]["id"], action="delete")
+    page = web("custom-study", deck=top["BIO230"]["id"], kind="new", amount=2)
+    check("raising today's limit stays in the same deck", page["deck"]["name"] == "BIO230")
+    web("decks"); desk.sync()
+
+    # Two devices at once
+    q = desk.col.decks.id("BIO230::Lecture 1"); desk.col.decks.set_current(q)
+    top_card = desk.col.sched.get_queued_cards().cards[0]
+    card = desk.col.get_card(top_card.card.id); card.start_timer()
+    desk.col.sched.answer_card(desk.col.sched.build_answer(card=card, states=top_card.states, rating=3))
+    page = web.rate(web("study", deck=top["BIO230"]["id"]), 4)
+    desk.sync(); web("decks", sync=True); desk.sync()
+    check("reviews from both devices are kept", len(desk.reviews()) == 4, desk.reviews())
+
+    # Sync server down, then the reviewer crashes
+    page = web("study", deck=top["BIO230"]["id"])
+    procs["sync"].kill(); procs["sync"].wait()
+    page = web.rate(page, 4); page = web.rate(page, 4)
+    d = web("decks")
+    check("reviewing continues while the sync server is down", d["unsynced"] == 2 and d["problem"], d["problem"])
+    check("logging out is refused while reviews are waiting", web.raw("logout").status_code == 503)
+    procs["web"].kill(); procs["web"].wait()
+    procs["web"] = start_web()
+    d = web("decks")
+    check("waiting reviews survive a crash", d["unsynced"] == 2, d)
+    procs["sync"] = start_sync()
+    d = web("decks", sync=True); desk.sync()
+    check("they sync once the server is back", d["unsynced"] == 0 and len(desk.reviews()) == 6, len(desk.reviews()))
+
+    # A one-way sync from another device
+    page = web.rate(web("study", deck=top["BIO230"]["id"]), 3)
+    m = desk.col.models.by_name("Basic"); desk.col.models.add_field(m, desk.col.models.new_field("Extra")); desk.col.models.update_dict(m)
+    desk.sync(upload=True)
+    d = web("decks", sync=True); desk.sync()
+    check("a forced upload wins, and the lost review is reported", d["lost"] == 1 and len(desk.reviews()) == 6, d["lost"])
+
+    # Answers made without a connection
+    pack = web("save", deck=top["BIO230"]["id"])
+    cards = {c["id"]: c for c in pack["cards"]}
+    picture = next(c for c in cards.values() if "Picture card" in c["question"])
+    check("a saved deck lists its cards and their files", len(cards) > 10 and {f[0] for f in picture["files"]} == {"cell diagram é.png", "beep.wav"}, picture["files"])
+    a, b, c, gone, held, again = [c for c in cards.values() if c["queue"] == "new" and c["id"] != picture["id"]][:6]
+    check("new cards say when they come back", [s and s["secs"] for s in a["next"]] == [60, 330, 600, None], a["next"])
+    now = pack["time"]
+    late = lambda card, rating, at, **k: {"card": card["id"], "rating": rating, "ms": 5000, "at": at, "filtered": False, **k}
+    # Meanwhile, on the desktop: b is reviewed later than offline, one card is deleted and another suspended.
+    desk.sync()
+    desk.col.sched.set_due_date([int(b["id"])], "9"); desk.col.remove_notes([int(gone["note"])]); desk.col.sched.suspend_cards([int(held["id"])]); desk.sync()
+    batch = [late(a, 3, now - 1_800_000), late(a, 3, now - 1_000_000), late(b, 1, now - 900_000), late(gone, 3, now - 800_000), late(held, 3, now - 700_000), late(c, 4, now - 600_000)]
+    r = web("late", answers=batch[::-1])
+    check("late answers count, unless another device has the last word", r == {"kept": 3, "skipped": 3}, r)
+    r = web("late", answers=batch)
+    check("sending them twice counts them once", r["kept"] == 0, r)
+    web("decks", sync=True); desk.sync()
+    rows = desk.col.db.all("select id, ease, time from revlog where cid = ? order by id", int(a["id"]))
+    check("desktop gets them with the times they were made", rows == [[now - 1_800_000, 3, 5000], [now - 1_000_000, 3, 5000]], rows)
+    check("Anki schedules them as usual", desk.col.get_card(int(a["id"])).type == 2 and desk.col.get_card(int(c["id"])).ivl >= 3 and desk.col.get_card(int(b["id"])).ivl == 9)
+    check("a suspended card stays suspended", desk.col.get_card(int(held["id"])).queue == -1)
+    page = web("study", deck=top["BIO230"]["id"])
+    first, stamp = page["card"], int(time.time() * 1000)
+    page = web("answer", card=first["id"], reps=first["reps"], rating=1, ms=1000, nonce="lost-reply", at=stamp)
+    check("an answer says how the card comes back", page["back"]["id"] == first["id"] and page["back"]["due"] > stamp, page["back"])
+    r = web("late", answers=[late(first, 1, stamp)])
+    check("an answer whose reply was lost isn't counted twice", r == {"kept": 0, "skipped": 0}, r)
+    page = web("study", deck=top["BIO230"]["id"])
+    web("late", answers=[late(page["card"], 3, stamp + 5)])
+    check("the reverse holds too", "changed" not in web("answer", card=page["card"]["id"], reps=page["card"]["reps"], rating=3, ms=1000, nonce="slow", at=stamp + 5)
+          and web("late", answers=[late(page["card"], 3, stamp + 5)])["kept"] == 0)
+    check("bad late answers are refused", web.raw("late", answers=[{"card": "1; drop", "rating": 3, "at": 1, "ms": 1}]).status_code == 400 and web.raw("late", answers=[late(a, 9, now)]).status_code == 400)
+    before = web("study", deck=top["BIO230"]["id"])["deck"]["id"]
+    web("save", deck=top["Lecture 1"]["id"])
+    check("saving another deck doesn't switch decks", web("study")["deck"]["id"] == before)
+
+    # Media
+    media = d["media"]
+    name = "cell%20diagram%20%C3%A9.png"
+    r = requests.get(f"{WEB}/m/{media}/{name}")
+    check("pictures load", r.ok and r.content[:4] == b"\x89PNG", r.status_code)
+    check("media links need the private code", requests.get(f"{WEB}/m/wrong/{name}").status_code == 404)
+    check("media can't reach other files", all(requests.get(f"{WEB}/m/{media}/{p}").status_code in (400, 404) for p in ("..%2fmedia.db", "..%2f..%2falex%2fcollection.anki2", "%2e%2e")))
+    requests_partial = requests.get(f"{WEB}/m/{media}/beep.wav", headers={"range": "bytes=0-9"})
+    check("audio supports partial loading, which iPhones need", requests_partial.status_code == 206)
+
+    # Logging out
+    second = Web(); second.login("sam")
+    web("logout")
+    check("one device logging out leaves the other", second.raw("decks").ok and web.raw("decks").status_code == 401)
+    desk.sync(); before = len(desk.reviews())
+    page = second.rate(second("study", deck=top["BIO230"]["id"]), 3)
+    second("logout"); desk.sync()
+    check("logging out syncs first", len(desk.reviews()) == before + 1)
+    check("the last log-out deletes the copy", not list((WORK / "web/collections").glob("*/collection.anki2")), list((WORK / "web/collections").glob("*")))
+    check("media links stop working after log-out", requests.get(f"{WEB}/m/{media}/{name}").status_code == 404)
+    page = requests.get(WEB + "/")
+    check("the main page has a strict policy", "script-src 'self'" in page.headers["Content-Security-Policy"])
+    check("the collection passes Anki's own check", "rebuilt" in desk.col.fix_integrity()[0].lower() or desk.col.fix_integrity()[1])
+
+
+main()

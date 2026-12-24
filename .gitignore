@@ -1,0 +1,4 @@
+__pycache__/
+anki-review-data/
+.env
+.DS_Store

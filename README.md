@@ -1,0 +1,95 @@
+# Anki web reviewer
+
+Review cards in a browser, using a self-hosted Anki sync server. Works on phones and
+computers, with or without a connection. Not affiliated with Anki or AnkiWeb.
+
+It logs in with the person's sync username and password, downloads its own copy of their
+collection and syncs like any other device. It never uploads a whole collection, never
+writes to the sync server's files, and reads only pictures and sounds from them.
+
+## Works
+
+Decks and subdecks, all four answer buttons with their intervals, undo until the next
+sync, FSRS, cloze, typed answers, maths, image occlusion, pictures, audio, video and
+dark mode. Keyboard: Space shows the answer or presses Good, and 1 to 4 rate the card,
+and Ctrl+Z or ⌘Z undoes. On a touch screen, tapping the card flips it; then the right half
+is Good and the left half is Again.
+
+Custom study (all six of Anki's options), rebuilding, emptying and deleting filtered decks,
+and unburying: the ⋯ button beside a deck. While reviewing, Edit and More offer editing the
+note's fields and tags, replaying audio, flags, marking, burying, suspending, setting a due
+date, resetting and card info. Their keys match Anki's: E edit, R replay, Ctrl+1 to 7 flag,
+`*` mark, `-` bury card, `=` bury note, `@` suspend card, `!` suspend note, I info, M More,
+U undo. Undo covers everything except custom study and the deck options.
+
+## Offline
+
+Opening a deck saves its next 300 cards, with up to 200 MB of pictures and sounds, on that
+device. The ten most recent decks are kept. The ⋯ button beside a deck saves it without
+opening it, or removes the copy. If the connection drops, reviewing carries on with the saved
+cards, and the site opens without a connection too.
+
+Offline answers are sent the next time the site is open with a connection. The server replays
+them through Anki's own scheduler with the times they were made, so they are never counted
+twice. An offline answer isn't used if the card was reviewed later on another device, or was
+suspended, deleted or moved in or out of a filtered deck; the person is told how many.
+
+- Editing, flags, burying, card info and custom study need a connection.
+- Until answers are sent, the device only estimates when learning cards come back.
+- Answers from before the day changes (4 a.m. by default) but sent after are scheduled as if
+  made on the later day.
+- Safari may clear saved data after a week without a visit, unless the site was added to the
+  home screen. Unsent answers would be lost with it.
+- Logging out sends waiting answers, then deletes the saved cards from the device.
+- It needs HTTPS (or localhost), because browsers require that for offline sites.
+
+## Doesn't work yet
+
+Adding cards, searching or browsing cards, full statistics, deck options,
+text-to-speech, pictures loaded from other websites, custom scheduling code and add-ons.
+
+## Good to know
+
+- Reviews and changes sync 20 seconds after the last one, after 20 of them, or when the person goes
+  back to the deck list. If the sync server is down they wait on disk.
+- If another device forces a one-way sync, reviews still waiting here are lost, and the
+  person is told how many.
+- While anyone is logged in, `/data` holds a readable copy of their collection and a sync
+  key. Logging out on their last device deletes the copy. **Leave `/data` out of backups.**
+- To delete someone's account, have them log out first, or delete their folder in
+  `/data/collections` (its name is the SHA-256 of the username).
+- Card code runs in a sealed frame. It can't read the login, call the site or reach other
+  websites.
+
+## Install
+
+You need Docker, a running Anki sync server, and an HTTPS address for the reviewer.
+
+1. Build the image from this folder: `docker build -t anki-review:local .`
+2. Create the data folder. It must be readable only by the user the container runs as:
+
+       mkdir anki-review-data
+       chown 1000:1000 anki-review-data
+       chmod 700 anki-review-data
+
+3. Add the block in `compose.example.yml` to your compose file, change the marked lines and
+   run `docker compose up -d`.
+4. Check it: `curl http://127.0.0.1:8090/health` should print `ok`.
+5. Point your HTTPS proxy at port 8090. Logging in works only at `PUBLIC_URL`.
+
+The proxy must set `X-Client-IP` itself (Caddy: `header_up X-Client-IP {remote_host}`).
+Without it, everyone shares one limit of 20 wrong passwords. `X-Forwarded-For` doesn't work
+as `IP_HEADER`, because waitress removes it.
+
+After changing the code, or `ANKI_VERSION` in the `Dockerfile` when Anki updates, build
+again and recreate the container (`docker compose up -d --force-recreate anki-review`).
+
+## Test
+
+    pip install anki flask waitress requests
+    ANKI_WEB=/path/to/_aqt/data/web python tests/test_e2e.py
+
+## License
+
+GNU AGPL v3 or later, like Anki. If other people use your copy, they must be able to get
+its source: put it in a public repository and set `SOURCE_URL`.

@@ -1,0 +1,4 @@
+tests/
+__pycache__/
+anki-review-data/
+*.md

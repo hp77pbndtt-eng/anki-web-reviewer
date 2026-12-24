@@ -1,0 +1,11 @@
+{
+  "name": "Anki reviews",
+  "short_name": "Anki reviews",
+  "id": "/",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#14181e",
+  "theme_color": "#14181e",
+  "icons": [{ "src": "/static/icon.png", "sizes": "512x512", "type": "image/png" }]
+}
