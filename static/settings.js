@@ -2,7 +2,7 @@
 // the background picture, which never leaves this device. app.css has the colours.
 const settings = (() => {
   const $ = (id) => document.getElementById(id), root = document.documentElement;
-  const PLAIN = { heatmap: false, denkard: false, background: "", accent: "", size: 100 };
+  const PLAIN = { heatmap: false, denkard: false, points: false, background: "", accent: "", size: 100 };
   const NAMES = {
     background: { "": "Anki's grey", plain: "White or black", sand: "Sand", sage: "Sage", sky: "Sky", lavender: "Lavender", rose: "Rose" },
     accent: { "": "Black or white", blue: "Blue", teal: "Teal", green: "Green", orange: "Orange", pink: "Pink", purple: "Purple" },
@@ -77,6 +77,8 @@ const settings = (() => {
   function fill() {
     $("set-heatmap").checked = now.heatmap;
     $("set-denkard").checked = now.denkard;
+    $("set-points").checked = now.points;
+    $("points-line").hidden = !now.denkard || $("denkard-line").hidden;
     $("set-size").value = String(now.size);
     swatches("background");
     swatches("accent");
@@ -101,7 +103,8 @@ const settings = (() => {
   $("settings-box").addEventListener("change", async (e) => {
     const { id, name, value, checked } = e.target;
     if (id === "set-heatmap") now.heatmap = checked;
-    else if (id === "set-denkard") now.denkard = checked;
+    else if (id === "set-denkard") { now.denkard = checked; $("points-line").hidden = !checked; }
+    else if (id === "set-points") now.points = checked;
     else if (id === "set-size") now.size = Number(value);
     else if (name === "set-background") now.background = value;
     else if (name === "set-accent") now.accent = value;

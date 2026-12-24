@@ -11,6 +11,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 
 URL = os.environ.get("DENKARD_URL", "https://denkard.ca").rstrip("/")  # empty turns the feature off
@@ -169,6 +170,13 @@ class Denkard:
         due = sum(d.review_count + d.learn_count for d in col.sched.deck_due_tree().children)
         return {"token": state["token"], "ids": ids, "past": past, "due": due}
 
+    def times(self, col) -> dict:
+        """When today's reviews were made, for the points shown while reviewing. The page picks out
+        denkard.ca's own day. The caller must hold the collection's lock."""
+        now = int(time.time() * 1000)
+        since = max(self.load().get("floor", now), now - 25 * HOUR)
+        return {"times": col.db.list(f"select id from revlog where id > ? and {REAL} order by id", since), "read": now}
+
     def send(self, work: dict | None) -> bool:
         """Sends what read() found. Returns whether anything new was sent."""
         if not work:
@@ -230,7 +238,7 @@ class Denkard:
         if not state.get("paused") and time.time() - self.fetched > FRESH and self.lock.acquire(blocking=False):
             try:
                 me, board = call("GET", "me", state["token"]), call("GET", "board?limit=10", state["token"])
-                self.board, self.fetched = tidy(me, board), time.time()
+                self.board, self.fetched = {**tidy(me, board), "synced": state["mark"]}, time.time()
                 if self.load().get("token") != state["token"]:
                     self.board = None
             except Refused as err:
@@ -247,6 +255,14 @@ class Denkard:
             self.board["warnings"] = [w for w in self.board["warnings"] if w["id"] != warning]
 
 
+def utc_ms(text: object) -> int:
+    """denkard.ca's 'YYYY-MM-DD HH:MM:SS', which is in UTC."""
+    try:
+        return int(datetime.fromisoformat(str(text).replace(" ", "T")).replace(tzinfo=timezone.utc).timestamp() * 1000)
+    except ValueError:
+        return 0
+
+
 def tidy(me: dict, board: dict) -> dict:
     """Only what the page shows. Photos are left out, so opening it contacts nobody else."""
     pick = lambda x, *keys: {k: x.get(k) for k in keys} if isinstance(x, dict) else None
@@ -258,11 +274,12 @@ def tidy(me: dict, board: dict) -> dict:
             return None
         mine = pick(x.get("me"), *row)
         if mine:
-            mine["ahead"] = pick(x["me"].get("ahead"), "display_name", "gap", "rank")
-        return {**pick(x, *keys), "players": [pick(p, *row) for p in many(x.get("players"))[:5]], "me": mine}
+            mine["ahead"] = pick(x["me"].get("ahead"), "display_name", "gap", "rank", "points")
+        return {**pick(x, *keys), "multiplier": x.get("multiplier_today"), "players": [pick(p, *row) for p in many(x.get("players"))[:5]], "me": mine}
 
     event = side(board.get("event"), "name", "phase", "start_date", "end_date", "total_players", "team_goal_reviews")
     if event:
+        event["created"] = utc_ms(board["event"].get("created_at"))
         event["teams"] = [pick(t, "name", "color", "total_points", "reviews") for t in many(board["event"].get("teams"))]
     goal = me.get("goal") if isinstance(me.get("goal"), dict) else None
     return {
@@ -272,7 +289,8 @@ def tidy(me: dict, board: dict) -> dict:
         "goal": goal and {**pick(goal, "reviews", "minutes"), "today": pick(goal.get("today"), "reviews", "minutes", "met")},
         "moderation": pick(me.get("moderation"), "status", "until", "reason"),
         "warnings": [pick(w, "id", "message") for w in many(me.get("warnings")) if isinstance(w.get("id"), int)],
-        "daily": side(board.get("daily"), "date", "resets_at", "total_players"),
+        "daily": side(board.get("daily"), "date", "starts_at", "resets_at", "total_players"),
+        "scoring": pick(board.get("scoring"), "review_brackets", "time_brackets", "run_cap", "run_grace_minutes"),
         "event": event,
         "bonus": [pick(w, "starts_at", "ends_at", "multiplier") for w in many(board.get("bonus_windows"))],
     }

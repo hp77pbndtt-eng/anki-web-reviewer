@@ -78,7 +78,8 @@ class Fake:
                                "study_streak": 40 - i, "current_streak": 4, "points": 1213 - 200 * i, "total_points": 4852 - 700 * i, "team_name": ["Gold", "Blue"][i % 2], "team_color": ["#f0c12c", "#3b5fe0"][i % 2]}
         me = {**row(5, "Sam"), "id": 5, "reviews": len(self.reviews), "active_minutes": 4, "points": len(self.reviews) * 3, "study_streak": 12, "ahead": {"display_name": "Mo", "points": 413, "rank": 5, "gap": 35}}
         players = [row(i, n) for i, n in enumerate(names)]
-        return {"daily": {"date": "2026-01-01", "resets_at": end, "total_players": 14, "players": players, "me": me if self.reviews else None},
-                "event": {"id": 1, "name": "Finals Cram", "phase": "ended", "start_date": "2026-01-01", "end_date": "2026-01-09", "total_players": 14, "team_goal_reviews": 2000, "players": players, "me": me,
+        scoring = {"review_brackets": [{"through": 100, "pct": 200}, {"through": None, "pct": 0}], "run_cap": 10, "run_grace_minutes": 1, "time_brackets": [{"through": 10, "multiplier": 2}, {"through": None, "multiplier": 1}]}
+        return {"scoring": scoring, "daily": {"date": "2026-01-01", "starts_at": end - 86_400_000, "multiplier_today": 1.25, "resets_at": end, "total_players": 14, "players": players, "me": me if self.reviews else None},
+                "event": {"id": 1, "created_at": "2026-01-01 05:00:00", "multiplier_today": 1.5, "name": "Finals Cram", "phase": "ended", "start_date": "2026-01-01", "end_date": "2026-01-09", "total_players": 14, "team_goal_reviews": 2000, "players": players, "me": me,
                           "teams": [{"name": "Gold", "color": "#f0c12c", "total_points": 11824, "reviews": 1400}, {"name": "Blue", "color": "#3b5fe0", "total_points": 9020, "reviews": 1156}]},
                 "bonus_windows": [{"id": 1, "name": "x", "starts_at": end, "ends_at": end + 7_200_000, "multiplier": 2}]}

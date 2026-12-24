@@ -66,6 +66,7 @@ async function look() {
       await sendWaiting();
       if (!media) ({ media } = await api("decks")); // the page was opened offline
       away = false;
+      if (settings.now.points && !$("study").hidden) games.show(settings.now.denkard);
       if (!$("browse").hidden) await browser.refresh();
       else if (!$("stats").hidden) await stats.refresh();
       else if (!$("decks").hidden || (!$("study").hidden && !now)) await once($("decks").hidden ? () => enter(deck.id) : () => openDecks());
@@ -332,6 +333,7 @@ function showCard(data) {
   $("ratings").hidden = true;
   $("show").hidden = false;
   notice(data.local ? (away ? "Offline. Reviews are saved on this device." : "") : data.problem ? `${data.problem} Your reviews are saved here and will sync later.` : data.changed ? "This card changed on another device, so here's the next one." : "");
+  points.show();
   if (!now) { side = "none"; send({ type: "clear" }); return; }
   $("ratings").querySelectorAll("button").forEach((b, i) => { b.querySelector("small").textContent = now.buttons[i]; });
   side = "question";
@@ -370,7 +372,7 @@ const rate = (rating) => once(async () => {
     if (!away && !card.local) {
       try {
         const data = await api("answer", { card: card.id, reps: card.reps, nonce: card.nonce, rating, ms, at });
-        if (!data.changed) offline.note(card.id, data, at);
+        if (!data.changed) { offline.note(card.id, data, at); points.answered(card, at); }
         return showCard(data);
       } catch (err) {
         if (err.code !== "offline" || !(await offline.has(deck.id))) throw err;
@@ -396,7 +398,9 @@ const undo = () => once(async () => {
   const card = await offline.undo();
   if (card) return showCard(await offline.next(deck.id, card));
   online();
-  showCard(await api("undo"));
+  const data = await api("undo");
+  points.undone(data.card);
+  showCard(data);
   outdated();
 });
 

@@ -579,7 +579,7 @@ def run(procs, desk, denkard):
 
     # Settings
     first = web("decks")["settings"]
-    check("everything extra starts off", first == {"heatmap": False, "denkard": False, "background": "", "accent": "", "size": 100}, first)
+    check("everything extra starts off", first == {"heatmap": False, "denkard": False, "points": False, "background": "", "accent": "", "size": 100}, first)
     check("Denkard Games can't be used while it's off", web.raw("denkard", action="connect").status_code == 409 and not denkard.asked)
     check("unknown settings are refused", all(web.raw("settings", settings=x).status_code == 400 for x in ({"heatmap": 1}, {"other": True}, {"accent": "red;}"}, {"size": True}, {}, None, [])))
     r = web("settings", settings={"heatmap": True, "accent": "blue"})["settings"]
@@ -608,6 +608,10 @@ def run(procs, desk, denkard):
     newest = set(desk.col.db.list("select id from revlog where ease > 0 order by id desc limit 2"))
     check("new reviews are sent with the times they were made", denkard.reviews == newest and set(denkard.last["reviews"][0]) == {"timestamp"} and denkard.last["due_left"] > 0 and "caught_up" not in denkard.last, (denkard.last, newest))
     check("only times and the number due are sent", {k for path, d in denkard.asked for k in d} <= {"device", "secret", "hours", "reviews", "due_left", "caught_up"} and str(denkard.asked).count("BIO230") == 0)
+    check("review times are only given for live points", "times" not in r)
+    web("settings", settings={"points": True}); p_ = web("denkard")
+    check("live points get today's reviews since connecting, and the rules", set(p_["times"]) == newest and p_["synced"] == max(newest) and p_["read"] >= p_["synced"] and p_["scoring"]["run_cap"] == 10 and p_["daily"]["multiplier"] == 1.25 and p_["event"]["created"] == 1767243600000, p_)
+    web("settings", settings={"points": False})
     n = len([1 for path, _ in denkard.asked if path == "submit"]); web("denkard")
     check("nothing is sent twice", len([1 for path, _ in denkard.asked if path == "submit"]) == n)
     desk.col.db.execute("insert into revlog values (?, ?, -1, 3, 10, 5, 2500, 3000, 1)", min(newest) - 1, desk.col.find_cards("")[0]); desk.col.set_config("touched", True); desk.sync()

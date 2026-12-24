@@ -17,6 +17,7 @@
 <script src="/static/options.js" defer></script>
 <script src="/static/stats.js" defer></script>
 <script src="/static/speech.js" defer></script>
+<script src="/static/points.js" defer></script>
 <script src="/static/app.js" defer></script></head>
 <body>
 <div id="backdrop" aria-hidden="true" hidden></div>
@@ -78,6 +79,7 @@
 <header><button id="back" class="plain">Decks</button><button id="undo" class="plain" title="Undo (Ctrl+Z or ⌘Z)">Undo</button><button id="more-top" class="plain touch-only" aria-haspopup="dialog">More</button><span id="status"></span></header>
 <iframe id="card" name="card" title="Card" allow="autoplay"></iframe>
 <section id="done" hidden><h1>Finished for now</h1><p id="done-text">There are no more cards due in this deck right now.</p><p id="done-note" class="dim"></p><div class="row"><button id="done-custom" class="quiet">Custom study</button><button id="done-unbury" class="quiet" hidden>Unbury cards</button><button id="done-back">Back to decks</button></div></section>
+<div id="points" hidden><span><i></i><span id="points-run"></span> <span id="points-next" class="dim"></span></span><span><span id="points-now"></span> <span id="points-gap" class="dim"></span></span></div>
 <div id="controls">
 <button id="edit" class="corner" title="Edit (E)">Edit</button>
 <button id="more" class="corner" title="More (M)" aria-haspopup="dialog">More ▾</button>
@@ -108,6 +110,7 @@
 <h3>On the deck list</h3>
 <label class="tick"><input id="set-heatmap" type="checkbox"><span>Review heatmap<small class="dim">Your reviews by day, streaks, and cards due soon.</small></span></label>
 <label class="tick" id="denkard-line"><input id="set-denkard" type="checkbox"><span>Denkard leaderboard<small class="dim">Sends the times of your reviews to denkard.ca once you connect, and nothing from your cards. Turning it off disconnects you.</small></span></label>
+<label class="tick" id="points-line"><input id="set-points" type="checkbox"><span>Points while reviewing<small class="dim">Shows your time run, an estimate of today's points, and your rank.</small></span></label>
 <h3>Look</h3>
 <p class="pick"><span>Background</span> <span id="set-background-name" class="dim"></span></p><div id="set-background" class="swatches" role="radiogroup" aria-label="Background"></div>
 <div class="buttons"><button type="button" id="picture-pick" class="quiet"></button><button type="button" id="picture-remove" class="quiet">Remove picture</button><input id="picture-file" type="file" accept="image/*" hidden></div>

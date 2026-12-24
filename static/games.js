@@ -43,11 +43,12 @@ const games = (() => {
     return out;
   }
 
+  const onEvent = () => !!data?.event && (tab || (data.event.phase === "active" ? "event" : "daily")) === "event";
   function draw() {
     const box = $("games"), parts = [], button = (text, run, cls = "quiet") => { const b = make("button", { type: "button", textContent: text, className: cls }); b.addEventListener("click", run); return b; };
     box.hidden = !data;
     if (!data) return;
-    const loaded = !!data.daily || !!data.event, event = !!data.event && (tab || (data.event.phase === "active" ? "event" : "daily")) === "event", side = event ? data.event : data.daily;
+    const loaded = !!data.daily || !!data.event, event = onEvent(), side = event ? data.event : data.daily;
     const head = make("div", { id: "games-head" }, make("h2", { textContent: "Denkard Games" }));
     if (data.connected && loaded && data.event) {
       for (const [key, text] of [["daily", "Daily"], ["event", "Event"]]) {
@@ -111,22 +112,24 @@ const games = (() => {
 
   // The last boards are shown again without a connection.
   async function show(on) {
-    if (!on) { data = pairing = null; turn++; return draw(); }
+    if (!on) { data = pairing = null; turn++; points.use(null); return draw(); }
     if (pairing) return draw();
     if (!away) {
       try {
         data = await api("denkard");
         offline.remember("denkard", data);
+        points.use(data, true);
         return draw();
       } catch (err) {
         if (err.code === "login") return failed(err);
         console.warn("denkard:", err);
-        if (err.code === "off") { data = null; return draw(); }
+        if (err.code === "off") { data = null; points.use(null); return draw(); }
       }
     }
     data = await offline.recall("denkard") ?? null;
     if (data) data.problem = away ? "" : "Can't reach denkard.ca right now.";
+    points.use(data, false);
     draw();
   }
-  return { show };
+  return { show, event: onEvent };
 })();

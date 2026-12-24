@@ -132,6 +132,10 @@ People who turn it on connect by typing a code on denkard.ca. From then on the s
 - how many cards are due
 - once, the hours studied before connecting, with how many reviews and minutes each had
 
+**Points while reviewing**, a second setting, adds a line to the review page with the time run,
+today's points and the rank. The page estimates them from denkard.ca's published rules and the last
+numbers it sent, without sending anything more, so it works offline too.
+
 denkard.ca works out the points and ignores reviews it already has, so this can be used together
 with the Denkard Games add-on. The connection's token is kept in the person's folder in `/data`.
 Turning the leaderboard off, or logging out on the last device, disconnects it and deletes the

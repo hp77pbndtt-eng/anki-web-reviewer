@@ -60,6 +60,7 @@ SETTINGS = "webReviewer"
 CHOICES = {
     "heatmap": (False, True),
     "denkard": (False, True),
+    "points": (False, True),
     "background": ("", "plain", "sand", "sage", "sky", "lavender", "rose"),
     "accent": ("", "blue", "teal", "green", "orange", "pink", "purple"),
     "size": (100, 80, 90, 110, 125, 150),
@@ -1083,6 +1084,7 @@ def denkard_games():
         if not account.settings()["denkard"]:
             raise Problem(409, "Turn on the Denkard leaderboard in Settings first.", "off")
         work = account.denkard_work() if action == "show" else None
+        times = games.times(account.col) if account.settings()["points"] and games.connected else {}
     if not denkard.busy.acquire(timeout=5):
         raise Problem(503, "Denkard Games is busy. Try again in a moment.", "denkard")
     try:
@@ -1097,7 +1099,7 @@ def denkard_games():
         elif action != "show":
             raise Problem(400, "Bad request.")
         games.send(work)
-        return jsonify(games.show())
+        return jsonify({**games.show(), **times})
     except denkard.Refused as err:
         raise Problem(503, "Too many people are connecting right now. Try again in a few minutes." if err.status == 429
                       else "Can't reach denkard.ca right now. Try again in a few minutes.", "denkard") from err
@@ -1944,7 +1946,7 @@ EDITOR_CSP = (
     "sandbox allow-scripts; default-src 'none'; script-src 'sha256-" + base64.b64encode(hashlib.sha256(re.search(rb"<script>(.*?)</script>", EDITOR, re.S)[1]).digest()).decode()
     + f"'; style-src 'unsafe-inline'; img-src {PUBLIC_URL} data: blob:; form-action 'none'; base-uri {PUBLIC_URL}; frame-ancestors {PUBLIC_URL}"
 )
-SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "editor.js", "add.js", "browse.js", "options.js", "stats.js", "speech.js", "manifest.webmanifest", "icon.png")
+SHELL = ("app.css", "offline.js", "heatmap.js", "games.js", "settings.js", "app.js", "editor.js", "add.js", "browse.js", "options.js", "stats.js", "speech.js", "points.js", "manifest.webmanifest", "icon.png")
 VERSION = hashlib.sha256(FRAME + EDITOR + b"".join((HERE / "static" / n).read_bytes() for n in (*SHELL, "index.html", "sw.js"))).hexdigest()[:12]
 INDEX = re.sub(r'(/static/[\w.]+)"', rf'\1?v={VERSION}"', (HERE / "static" / "index.html").read_text("utf-8")).encode()
 WORKER = (HERE / "static" / "sw.js").read_text("utf-8").replace("[[VERSION]]", VERSION).replace(

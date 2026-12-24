@@ -31,6 +31,7 @@ footer{margin-top:28px;display:flex;flex-wrap:wrap;align-items:center;gap:4px 12
 #study{height:100vh;height:100dvh;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 body:has(#study:not([hidden])){display:flex;flex-direction:column;height:100vh;height:100dvh}#notice{flex:none}#study:not([hidden]){flex:1;height:auto;min-height:0}
 #card{flex:1;width:100%;border:0;min-height:0}#done{flex:1;padding:48px 20px;text-align:center}
+#points{flex:none;display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 16px;padding:4px 14px;font-size:13px;line-height:18px;font-variant-numeric:tabular-nums;border-top:1px solid var(--line)}#points i{display:inline-block;width:9px;height:9px;margin-right:6px;border-radius:50%;border:2px solid var(--dim)}#points [id]{white-space:nowrap}#points[data-run=banked] i{border-color:var(--due);background:var(--due)}#points[data-run=ending] #points-run{color:var(--learn);font-weight:600}#points[data-run=ending] i{border-color:var(--learn);background:var(--learn)}
 #counts{font-variant-numeric:tabular-nums;white-space:pre}#counts .now{text-decoration:underline}
 
 /* With a mouse: laid out like Anki's own desktop reviewer. Colours and sizes are Anki's. */
@@ -107,7 +108,7 @@ dl{display:grid;grid-template-columns:auto 1fr;gap:4px 16px;margin:0}dt{color:va
 /* A picture: words outside cards keep a mostly solid background */
 .decks-only:has(#study:not([hidden])) #backdrop{display:none}
 .picture{--dim:color-mix(in srgb,var(--ink) 76%,var(--bg))}
-.picture #done,.picture #study header,.picture #controls{background:color-mix(in srgb,var(--bg) 80%,transparent)}
+.picture #done,.picture #study header,.picture #points,.picture #controls{background:color-mix(in srgb,var(--bg) 80%,transparent)}
 @media(min-width:700px){.picture .page{margin:24px auto;border-radius:16px;background:color-mix(in srgb,var(--bg) 80%,transparent)}}
 @media(max-width:699px){.picture:has(.page:not([hidden])) #backdrop{opacity:calc(var(--strength)*.6)}}
 [data-accent]:not([data-accent=""]) #controls #show{color:var(--on);background:var(--accent);border-color:var(--accent)}
@@ -129,7 +130,7 @@ input[type=checkbox],input[type=radio]{accent-color:var(--accent)}
 .chart{--panel:#fff;--s1:#257de0;--s2:#f47230;--s3:#00b894;--s4:#f2a600;--s5:#ee7fac;--s7:#6a4ce2;--g1:#a3a3a3;--g2:#6f6f6f;--grid:#e3e3e3;background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px 16px;margin:0 0 12px;position:relative}
 @media(prefers-color-scheme:dark){.chart{--panel:#1e1e1e;--s1:#338ced;--s2:#e76624;--s3:#00a888;--s4:#d28e05;--s5:#e24d8b;--s7:#9887ef;--g1:#8c8c8c;--g2:#5e5e5e;--grid:#383838}}
 .chart h2{font-size:17px;margin:0}.chart h3{font-size:15px;margin:0}.chart>.segments{width:max-content;margin:8px 0 0}.chart .read{margin:4px 0 8px;min-height:3em}.chart p.dim:last-child{margin-bottom:0}
-.plot{outline-offset:4px;cursor:default;touch-action:pan-y}.plot svg{display:block;overflow:visible}.grid{stroke:var(--grid);stroke-width:1}.tick{fill:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}.tick.end{text-anchor:end}.tick.mid{text-anchor:middle}.plot:has(.on) .slot:not(.on){opacity:.4}
+.plot{outline-offset:4px;cursor:default;touch-action:pan-y}.plot svg{display:block;overflow:visible}.plot .grid{stroke:var(--grid);stroke-width:1}.plot .tick{fill:var(--dim);font-size:12px;font-variant-numeric:tabular-nums}.plot .end{text-anchor:end}.plot .mid{text-anchor:middle}.plot:has(.on) .slot:not(.on){opacity:.4}
 .s1,.k-mature{fill:var(--s1);background:var(--s1)}.k-young{fill:var(--s2);background:var(--s2)}.k-learn{fill:var(--s3);background:var(--s3)}.k-relearn{fill:var(--s4);background:var(--s4)}.k-new{background:var(--s5)}.k-filtered{fill:var(--s7);background:var(--s7)}.k-suspended{background:var(--g1)}.k-buried{background:var(--g2)}
 .legend{display:flex;flex-wrap:wrap;gap:4px 14px;margin:6px 0 0;font-size:14px}.legend i,.parts i{display:inline-block;width:11px;height:11px;border-radius:3px;margin-right:6px}
 .chart details{margin:8px 0 0;font-size:14px}.chart summary{font-weight:400;color:var(--dim)}.wide-table{overflow:auto;max-height:320px}.chart table{border-collapse:collapse;width:100%;font-size:14px;font-variant-numeric:tabular-nums}.chart :is(td,th){padding:5px 6px;text-align:right;border-bottom:1px solid var(--grid);font-weight:400}.chart th:first-child{text-align:left}.chart thead th{color:var(--dim)}
